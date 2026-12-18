@@ -13,6 +13,7 @@ from typing import Set, List, Optional
 from datetime import datetime
 from decimal import Decimal
 
+from ...beancount_entry_factory import account_if_valid
 from ...core.abc import BeanquickImporter
 from ...core.exceptions import DataExtractionError
 from ...core.data import TransactionData, ImporterMetadata, ImporterCapability
@@ -394,12 +395,14 @@ class AlipayCSVImporter(BeanquickImporter):
                             transaction_data.metadata['destination_account'] = self.default_account
                         elif transaction_direction == '支出':
                             transaction_data.metadata['source_account'] = self.default_account
-                            # For expenses, set a default that can be overridden by rules
-                            if transaction_category:
-                                # Use transaction category for better default categorization
-                                transaction_data.metadata['destination_account'] = f"Expenses:{transaction_category}"
-                            else:
-                                transaction_data.metadata['destination_account'] = "Expenses:Unknown"
+                            candidate = (
+                                f"Expenses:{transaction_category}"
+                                if transaction_category
+                                else "Expenses:Unknown"
+                            )
+                            destination = account_if_valid(candidate)
+                            if destination is not None:
+                                transaction_data.metadata['destination_account'] = destination
                         else:
                             transaction_data.metadata['source_account'] = self.default_account
                         

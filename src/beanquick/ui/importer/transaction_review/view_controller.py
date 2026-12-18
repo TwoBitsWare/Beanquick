@@ -86,7 +86,9 @@ class TriageViewController:
                                  saved_file_path: str,
                                  rules_created_count: int = 0,
                                  rules_applied_count: int = 0,
-                                 rule_ids_created: Optional[List[str]] = None) -> SuccessData:
+                                 rule_ids_created: Optional[List[str]] = None,
+                                 saved_count: int = 0,
+                                 already_imported: int = 0) -> SuccessData:
         """Collect and compile success statistics from the current triage session.
         
         This method analyzes the current state of all transactions and compiles
@@ -123,7 +125,9 @@ class TriageViewController:
                 saved_file_path=saved_file_path,
                 rules_created=rules_created_count,
                 rules_applied=rules_applied_count,
-                rule_ids_created=rule_ids_created
+                rule_ids_created=rule_ids_created,
+                saved_count=saved_count,
+                already_imported=already_imported,
             )
             
             logger.debug(f"Collected success statistics: {success_data.transaction_count} transactions, "

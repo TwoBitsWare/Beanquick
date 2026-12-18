@@ -149,6 +149,10 @@ class MultiRuleViewContainer:
             transactions: Complete list of TransactionDisplayData objects
         """
         self._all_transactions = transactions or []
+        if self._rule_creation_container:
+            self._rule_creation_container.set_transactions(self._all_transactions)
+        for container in self._rule_containers.values():
+            container.set_transactions(self._all_transactions)
         logger.debug(f"MultiRuleViewContainer set with {len(self._all_transactions)} transactions")
     
     def create_widget(self) -> toga.Box:
@@ -320,6 +324,7 @@ class MultiRuleViewContainer:
                 on_rule_created=self._handle_rule_created,
                 on_cancel=self._handle_rule_creation_cancelled
             )
+            self._rule_creation_container.set_transactions(self._all_transactions)
             # Update with transaction data BUT without applied_rule_ids to ensure edit mode
             if self._transaction_data:
                 # Create a copy of transaction data without applied rules for rule creation
@@ -444,6 +449,7 @@ class MultiRuleViewContainer:
                 on_rule_deleted=lambda rule_id=rule_id: self._handle_rule_deleted(rule_id),
                 on_rule_edited=lambda r: self._handle_rule_edited(r)
             )
+            container.set_transactions(self._all_transactions)
             
             # Create a transaction data object that will put the container in view mode
             # We need transaction data to exist for the container to work properly

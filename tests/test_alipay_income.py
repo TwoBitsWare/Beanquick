@@ -42,6 +42,7 @@ def test_alipay_income_enters_the_wallet(tmp_path):
     )
     assert _posting_number(income_entry, "Assets:Alipay") == Decimal("88.00")
     assert _posting_number(income_entry, "Income:Alipay") == Decimal("-88.00")
+    assert "txnid" not in income_entry.meta
 
     expense = by_direction["支出"]
     expense_entry = BeancountEntryFactory.create_transaction(
@@ -51,3 +52,24 @@ def test_alipay_income_enters_the_wallet(tmp_path):
     )
     assert _posting_number(expense_entry, "Assets:Alipay") == Decimal("-12.50")
     assert _posting_number(expense_entry, "Expenses:Unknown") == Decimal("12.50")
+
+
+def test_alipay_illegal_category_is_not_an_account(tmp_path):
+    bill = tmp_path / "alipay.csv"
+    bill.write_text(
+        "\n".join(
+            [
+                "支付宝交易记录明细",
+                "交易时间,交易分类,交易对方,对方账号,商品说明,收/支,金额,收/付款方式,交易状态",
+                "2026-12-03 18:00:00,餐饮美食,面馆,,牛肉面,支出,28.00,余额,交易成功",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    transactions = AlipayCSVImporter().extract(str(bill))
+    assert len(transactions) == 1
+    expense = transactions[0]
+    assert expense.metadata["transaction_category"] == "餐饮美食"
+    assert expense.metadata["source_account"] == "Assets:Alipay"
+    assert "destination_account" not in expense.metadata

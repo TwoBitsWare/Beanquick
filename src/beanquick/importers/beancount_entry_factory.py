@@ -23,6 +23,65 @@ from .core.exceptions import (
 )
 
 
+SOURCE_ID_KEY = "txnid"
+
+
+def source_transaction_id(transaction_data: TransactionData) -> str | None:
+    """Return the importer's source id, when the row has one."""
+    metadata = transaction_data.metadata or {}
+    value = metadata.get("transaction_id")
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def entry_metadata(transaction_data: TransactionData) -> dict:
+    """Metadata written onto a Beancount transaction."""
+    source_id = source_transaction_id(transaction_data)
+    if source_id is None:
+        return {}
+    return {SOURCE_ID_KEY: source_id}
+
+
+def known_source_ids(entries) -> set[str]:
+    """Source ids already present on ledger entries."""
+    found = set()
+    for entry in entries:
+        meta = getattr(entry, "meta", None) or {}
+        source_id = meta.get(SOURCE_ID_KEY)
+        if source_id:
+            found.add(str(source_id))
+    return found
+
+
+def omit_known_source_ids(entries, known_ids: set[str]) -> tuple[list, int]:
+    """Drop entries whose source id is already in the ledger.
+
+    Returns the entries to write and how many were skipped.
+    """
+    fresh = []
+    skipped = 0
+    for entry in entries:
+        meta = getattr(entry, "meta", None) or {}
+        source_id = meta.get(SOURCE_ID_KEY)
+        if source_id and str(source_id) in known_ids:
+            skipped += 1
+            continue
+        fresh.append(entry)
+    return fresh, skipped
+
+
+def account_if_valid(name: str | None) -> str | None:
+    """Return a stripped Beancount account name, or None when it is empty or illegal."""
+    if name is None:
+        return None
+    stripped = name.strip()
+    if not stripped or not account.is_valid(stripped):
+        return None
+    return stripped
+
+
 class BeancountEntryFactory:
     """Factory for creating beancount entries from TransactionData.
     
@@ -111,8 +170,7 @@ class BeancountEntryFactory:
             
             # Create the beancount Transaction entry
             transaction = data.Transaction(
-                # meta=meta,
-                meta={},
+                meta=entry_metadata(transaction_data),
                 date=transaction_data.date,
                 flag="*",  # Mark as cleared
                 payee=transaction_data.payee,
@@ -123,9 +181,10 @@ class BeancountEntryFactory:
             )
             
             return transaction
-            
+
+        except (InvalidAccountError, InvalidAmountError, InvalidTransactionDataError):
+            raise
         except Exception as e:
-            # Wrap all errors in BeancountEntryCreationError
             raise BeancountEntryCreationError(
                 f"Error creating beancount transaction: {e}",
                 transaction_data=transaction_data,
@@ -275,15 +334,11 @@ class BeancountEntryFactory:
         Raises:
             InvalidAccountError: If the account name is invalid
         """
-        if not account_name or not account_name.strip():
-            raise InvalidAccountError(f"{field_name} cannot be empty")
-        
-        account_name = account_name.strip()
-        
-        # Use the official beancount account validation function
-        if not account.is_valid(account_name):
+        if account_if_valid(account_name) is None:
+            if not account_name or not account_name.strip():
+                raise InvalidAccountError(f"{field_name} cannot be empty")
             raise InvalidAccountError(
-                f"{field_name} '{account_name}' is not a valid beancount account name. "
+                f"{field_name} '{account_name.strip()}' is not a valid beancount account name. "
                 f"Account names must follow beancount naming conventions (e.g., 'Assets:Checking')."
             )
     

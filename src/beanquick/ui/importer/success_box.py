@@ -171,8 +171,14 @@ class SuccessView:
         )
         
         # Subtitle with better hierarchy
+        already_imported = self._success_data.get('already_imported', 0)
+        subtitle = (
+            f"{already_imported} matching transaction ids were already in the ledger."
+            if already_imported
+            else "Your statement has been successfully converted!"
+        )
         subtitle_label = toga.Label(
-            "Your statement has been successfully converted!",
+            subtitle,
             style=Pack(
                 font_size=SUBTITLE_FONT_SIZE,
                 color=DIMGRAY,
@@ -196,9 +202,10 @@ class SuccessView:
         # Create statistics in a grid-like layout with actual values
         # Row 1: Transaction stats
         transaction_count = self._success_data.get('transaction_count', 0)
-        categorized_count = self._success_data.get('categorized_count', 0)
-        self._transaction_stat = self._create_stat_card("Processed", str(transaction_count), 'NotoReceipt.svg')
-        self._categorized_stat = self._create_stat_card("Categorized", str(categorized_count), 'NotoCardFileBox.svg')
+        saved_count = self._success_data.get('saved_count', 0)
+        left_out = max(transaction_count - saved_count, 0)
+        self._transaction_stat = self._create_stat_card("Saved", str(saved_count), 'NotoReceipt.svg')
+        self._categorized_stat = self._create_stat_card("Left out", str(left_out), 'NotoCardFileBox.svg')
 
         # Row 2: Rule stats
         # rules_created = self._success_data.get('rules_created', 0)

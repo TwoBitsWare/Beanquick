@@ -97,7 +97,9 @@ class RuleWorkspace:
             transactions: Complete list of TransactionDisplayData objects
         """
         self._all_transactions = transactions or []
-        
+        if self._rule_management_container:
+            self._rule_management_container.set_transactions(self._all_transactions)
+
         # Pass the transactions to the multi-rule view container
         if self._multi_rule_view_container:
             self._multi_rule_view_container.set_all_transactions(self._all_transactions)

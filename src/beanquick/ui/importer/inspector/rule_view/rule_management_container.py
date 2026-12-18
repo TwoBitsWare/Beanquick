@@ -19,6 +19,7 @@ from toga.constants import DODGERBLUE
 
 from beanquick.importers.rules import TransactionRule
 from beanquick.importers.rules.engine import RuleEngine
+from beanquick.importers.rules.impact import impact_for_rule
 from beanquick.importers.rules.rule_components import (
     LogicalOperator, Field, Operator, ActionType
 )
@@ -244,6 +245,7 @@ class RuleManagementContainer:
         
         # Transaction data integration for reactive updates
         self._transaction_data: Optional[TransactionDisplayData] = None
+        self._transactions: List[TransactionDisplayData] = []
 
         # Handler registries for row-based event handling
         self._condition_handlers: Dict[int, ConditionRowHandler] = {}
@@ -256,7 +258,11 @@ class RuleManagementContainer:
         self._auto_populate_on_field_change = True  # Enable auto-population when field/action changes
         self._preserve_user_input = False  # Don't override existing user input
         
-        logger.debug(f"RuleManagementContainer initialized.")
+        logger.debug("RuleManagementContainer initialized.")
+
+    def set_transactions(self, transactions: List[TransactionDisplayData]) -> None:
+        """Remember the current import so a save can report its blast radius."""
+        self._transactions = list(transactions or [])
     
     def _initialize_default_data(self) -> None:
         """Initialize default condition and action data.
@@ -858,11 +864,6 @@ class RuleManagementContainer:
         
         # Priority order for action auto-population
         # Check if transaction has payee data (check transaction_data.payee if available)
-        if hasattr(self._transaction_data, 'transaction_data') and self._transaction_data.transaction_data:
-            payee = getattr(self._transaction_data.transaction_data, 'payee', None)
-            if payee and payee.strip():
-                return ActionType.SET_PAYEE, 'payee', payee.strip()
-        
         destination_account = getattr(self._transaction_data, 'destination_account', None)
         
         if destination_account and destination_account.strip():
@@ -2106,13 +2107,8 @@ class RuleManagementContainer:
             widget: The Button widget that was pressed
         """
         if self._is_saving:
-            return  # Prevent double-saves
-        
-        try:
-            self._is_saving = True
-            self._save_rule()
-        finally:
-            self._is_saving = False
+            return
+        asyncio.create_task(self._save_after_impact_check())
     
     def _handle_discard(self, widget: toga.Button) -> None:
         """Handle discard/cancel button press.
@@ -2923,14 +2919,65 @@ class RuleManagementContainer:
     
     # Rule creation and persistence
     
+    async def _save_after_impact_check(self) -> None:
+        """Show the blast radius, then save. A dangerous rule waits for confirmation."""
+        if self._is_saving:
+            return
+        self._is_saving = True
+        try:
+            validation_errors = self.validate_rule()
+            if validation_errors:
+                await self._show_rule_dialog(
+                    "Cannot save rule",
+                    "\n".join(validation_errors),
+                    confirm=False,
+                )
+                return
+            impact = impact_for_rule(self._rule_engine, self._draft_rule(), self._transactions)
+            confirmed = await self._show_rule_dialog("Save this rule?", impact.sentence(), confirm=True)
+            if not confirmed:
+                return
+            self._save_rule()
+        except Exception as error:
+            logger.error(f"Error preparing rule save: {error}")
+            await self._show_rule_dialog("Cannot save rule", str(error), confirm=False)
+        finally:
+            self._is_saving = False
+
+    def _draft_rule(self) -> TransactionRule:
+        """Build the rule the form would save, without writing it."""
+        conditions_block = create_conditions_block_from_ui_data(self._logical_operator, self._conditions)
+        actions = create_actions_from_ui_data(self._actions)
+        if self._editing_rule_id:
+            return TransactionRule(
+                rule_id=self._editing_rule_id,
+                name=self._rule_name.strip(),
+                conditions_block=conditions_block,
+                actions=actions,
+            )
+        return TransactionRule(
+            name=self._rule_name.strip(),
+            conditions_block=conditions_block,
+            actions=actions,
+        )
+
+    async def _show_rule_dialog(self, title: str, message: str, confirm: bool) -> bool:
+        """Show an error or a confirm dialog on the window that holds this form."""
+        window = self._container.window if self._container is not None else None
+        if window is None:
+            logger.error("Cannot show rule dialog. %s: %s", title, message)
+            return not confirm
+        if confirm:
+            return bool(await window.dialog(toga.ConfirmDialog(title, message)))
+        await window.dialog(toga.ErrorDialog(title, message))
+        return False
+
     def _save_rule(self) -> None:
         """Create or update a rule with comprehensive validation."""
         try:
-            # Validate the complete rule
             validation_errors = self.validate_rule()
             if validation_errors:
                 logger.warning(f"Rule validation failed: {validation_errors}")
-                # TODO: Display validation errors in UI (will be implemented in task 8)
                 return
             
             # Get rule components for engine creation/update

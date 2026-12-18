@@ -2,12 +2,15 @@
 Inspector Panel View Controller - Business logic and coordination.
 Enhanced with reactive architecture coordination and FormValidator integration.
 """
+import asyncio
 import logging
 from typing import Optional, List
 
+import toga
 from beancount.parser import parser
 
 from beanquick.util import transform_file_paths_for_selection
+from beanquick.importers.beancount_entry_factory import known_source_ids, omit_known_source_ids
 from beanquick.importers.core.data import TransactionData
 from beanquick.ui.importer.transaction_review.models import TransactionDisplayData
 from beanquick.importers.rules import TransactionRule
@@ -82,7 +85,11 @@ class InspectorPanelViewController():
         beancount_file_path = self._app.active_ledger.beancount_file_path if self._app.active_ledger else ""
         selection_items = transform_file_paths_for_selection(list(file_paths), beancount_file_path)
 
-        self._entry_saver = EntrySaver(selection_items, on_save=self._handle_entry_save)
+        self._entry_saver = EntrySaver(
+            selection_items,
+            on_save=self._handle_entry_save,
+            on_error=self._show_save_error,
+        )
 
         # Create rule workspace - this replaces the complex coordination logic
         # The RuleWorkspace encapsulates:
@@ -153,6 +160,17 @@ class InspectorPanelViewController():
             # Clear the deletion flag
             self._rule_deletion_in_progress = False
 
+    def _show_save_error(self, title: str, message: str) -> None:
+        """Show a save failure on the main window."""
+        try:
+            main_window = getattr(self._app, "main_window", None)
+            if main_window is None:
+                logger.error("Cannot show save error. %s: %s", title, message)
+                return
+            asyncio.create_task(main_window.dialog(toga.ErrorDialog(title, message)))
+        except Exception as error:
+            logger.error("Failed to show save error: %s. %s: %s", error, title, message)
+
     def _handle_entry_save(self, content: str, file_path: str):
         """Handle entry save events from the EntrySaver component.
 
@@ -177,20 +195,22 @@ class InspectorPanelViewController():
             
             if not entries:
                 raise ValueError("No valid entries generated from input")
-            
-            # Insert the parsed entries
+
             if not self._app.active_ledger:
                 raise ValueError("No active ledger available")
-            self._app.active_ledger.file.insert_entries_to_file(entries, file_path)
+            fresh, already_imported = omit_known_source_ids(
+                entries,
+                known_source_ids(self._app.active_ledger.all_entries),
+            )
+            if fresh:
+                self._app.active_ledger.file.insert_entries_to_file(fresh, file_path)
 
-            logger.debug(f"Successfully saved Beanquick entry: {len(entries)} entries")
-            
-            # Trigger save completion callback if available
+            logger.debug(f"Saved {len(fresh)} entries. Skipped {already_imported} already imported.")
+
             if self._on_save_complete:
                 try:
                     logger.debug("Triggering save completion callback")
-                    # Pass the file path to the callback for success data collection
-                    self._on_save_complete(file_path)
+                    self._on_save_complete(file_path, len(fresh), already_imported)
                 except Exception as callback_error:
                     logger.error(f"Error in save completion callback: {callback_error}", exc_info=True)
                     # Don't re-raise callback errors as the save itself was successful

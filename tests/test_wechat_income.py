@@ -59,6 +59,7 @@ def test_wechat_income_and_neutral_enter_the_wallet(tmp_path):
     )
     assert _posting_number(income_entry, "Assets:WeChat") == Decimal("88.00")
     assert _posting_number(income_entry, "Income:WeChat") == Decimal("-88.00")
+    assert income_entry.meta["txnid"] == "4200000001"
 
     displays = {
         display.transaction_data.metadata["transaction_direction"]: display

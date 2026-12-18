@@ -340,7 +340,7 @@ class TransactionTriageView:
             return self._transaction_table.get_selected_transaction()
         return None
     
-    def _handle_save_completion(self, saved_file_path: str):
+    def _handle_save_completion(self, saved_file_path: str, saved_count: int = 0, already_imported: int = 0):
         """Handle the completion of entry saving process.
         
         This method is called when the EntrySaver component successfully saves
@@ -361,9 +361,10 @@ class TransactionTriageView:
             success_data = self.collect_processing_statistics(
                 source_file_path=source_file_path,
                 saved_file_path=saved_file_path,
-                # TODO: Track these values during the triage session
-                rules_created_count=0,  # Will be updated when rule tracking is implemented
-                rules_applied_count=0   # Will be updated when rule tracking is implemented
+                rules_created_count=0,
+                rules_applied_count=0,
+                saved_count=saved_count,
+                already_imported=already_imported,
             )
             
             # Trigger the success view transition via the controller
@@ -422,7 +423,9 @@ class TransactionTriageView:
                                     source_file_path: str, 
                                     saved_file_path: str,
                                     rules_created_count: int = 0,
-                                    rules_applied_count: int = 0) -> SuccessData:
+                                    rules_applied_count: int = 0,
+                                    saved_count: int = 0,
+                                    already_imported: int = 0) -> SuccessData:
         """Collect processing statistics from the current triage session.
         
         This method delegates to the controller to collect comprehensive
@@ -441,7 +444,9 @@ class TransactionTriageView:
             source_file_path=source_file_path,
             saved_file_path=saved_file_path,
             rules_created_count=rules_created_count,
-            rules_applied_count=rules_applied_count
+            rules_applied_count=rules_applied_count,
+            saved_count=saved_count,
+            already_imported=already_imported,
         )
     
     def reset_for_new_import(self):

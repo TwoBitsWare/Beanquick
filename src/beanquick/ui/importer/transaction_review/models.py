@@ -752,6 +752,8 @@ class SuccessData:
     saved_file_path: str
     rule_ids_created: List[str] = field(default_factory=list)
     transaction_ids_processed: List[str] = field(default_factory=list)
+    saved_count: int = 0
+    already_imported: int = 0
     
     @property
     def categorization_rate(self) -> float:
@@ -830,6 +832,8 @@ class SuccessData:
             'completion_rate': f"{self.completion_rate:.1f}%",
             'rule_ids_created': self.rule_ids_created.copy(),
             'transaction_ids_processed': self.transaction_ids_processed.copy(),
+            'saved_count': self.saved_count,
+            'already_imported': self.already_imported,
         }
     
     @classmethod
@@ -839,7 +843,9 @@ class SuccessData:
                          saved_file_path: str,
                          rules_created: int = 0,
                          rules_applied: int = 0,
-                         rule_ids_created: Optional[List[str]] = None) -> 'SuccessData':
+                         rule_ids_created: Optional[List[str]] = None,
+                         saved_count: int = 0,
+                         already_imported: int = 0) -> 'SuccessData':
         """Create SuccessData from a list of transactions and metadata.
         
         This class method provides a convenient way to generate SuccessData
@@ -877,7 +883,9 @@ class SuccessData:
             source_file_path=source_file_path,
             saved_file_path=saved_file_path,
             rule_ids_created=rule_ids_created or [],
-            transaction_ids_processed=transaction_ids
+            transaction_ids_processed=transaction_ids,
+            saved_count=saved_count,
+            already_imported=already_imported,
         )
     
     def __post_init__(self):
@@ -900,6 +908,12 @@ class SuccessData:
         
         if self.rules_applied < 0:
             raise ValueError("rules_applied cannot be negative")
+
+        if self.saved_count < 0 or self.saved_count > self.transaction_count:
+            raise ValueError("saved_count must be between 0 and transaction_count")
+
+        if self.already_imported < 0 or self.already_imported > self.transaction_count:
+            raise ValueError("already_imported must be between 0 and transaction_count")
         
         if not self.source_file_name or not self.source_file_name.strip():
             raise ValueError("source_file_name cannot be empty")
