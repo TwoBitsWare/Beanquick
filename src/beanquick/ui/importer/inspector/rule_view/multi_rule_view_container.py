@@ -371,45 +371,38 @@ class MultiRuleViewContainer:
     def _handle_rule_created(self, rule: TransactionRule) -> Optional[List[str]]:
         """Handle successful rule creation.
         
-        This method directly applies the rule to all transactions using the rule engine,
-        eliminating the need for callback chains and making the logic straightforward.
+        This method handles UI updates for rule creation. Rule application is handled
+        centrally by RuleWorkspace._handle_rule_created() to avoid duplication.
         
         Args:
             rule: The newly created rule
             
         Returns:
-            Optional[List[str]]: List of updated transaction IDs if rule was applied
+            Optional[List[str]]: None since rule application is handled by RuleWorkspace
         """
-        logger.info(f"New rule created: {rule.rule_id} ({rule.name})")
+        logger.info(f"New rule created in MultiRuleViewContainer: {rule.rule_id} ({rule.name})")
         
-        # Apply rule to all transactions directly using the rule engine
-        updated_transaction_ids = None
-        if self._all_transactions:
+        # Note: Rule application is handled by RuleWorkspace._handle_rule_created()
+        # This method only handles UI updates specific to MultiRuleViewContainer
+        
+        # Update local transaction state if current transaction matches the rule
+        if self._transaction_data:
             try:
-                updated_transaction_ids = self._rule_engine.apply_rule_to_transactions(
-                    rule, self._all_transactions
-                )
-                if updated_transaction_ids:
-                    logger.info(f"Rule applied to {len(updated_transaction_ids)} transactions")
+                # Check if the rule matches the current transaction
+                if rule.matches(self._transaction_data.transaction_data):
+                    if rule.rule_id not in self._transaction_data.applied_rule_ids:
+                        self._transaction_data.add_applied_rule(rule.rule_id)
+                        
+                        # Add new rule container to UI (optimized approach)
+                        if self._add_rule_container(rule.rule_id):
+                            logger.debug(f"Successfully added rule container for new rule {rule.rule_id}")
+                        else:
+                            logger.warning(f"Failed to add rule container for {rule.rule_id}, falling back to rebuild")
+                            # Fallback to rebuild if targeted addition failed
+                            self._rule_ids.append(rule.rule_id)  # Ensure it's in our tracking
+                            self._rebuild_rules_ui()
             except Exception as e:
-                logger.error(f"Error applying rule: {e}")
-                # Continue with local UI updates even if application fails
-        
-        # Update local transaction state if current transaction was affected
-        if self._transaction_data and updated_transaction_ids:
-            # Check if current transaction was in the updated list
-            current_tx_updated = self._transaction_data.display_id in updated_transaction_ids
-            if current_tx_updated and rule.rule_id not in self._transaction_data.applied_rule_ids:
-                self._transaction_data.add_applied_rule(rule.rule_id)
-                
-                # Add new rule container to UI (optimized approach)
-                if self._add_rule_container(rule.rule_id):
-                    logger.debug(f"Successfully added rule container for new rule {rule.rule_id}")
-                else:
-                    logger.warning(f"Failed to add rule container for {rule.rule_id}, falling back to rebuild")
-                    # Fallback to rebuild if targeted addition failed
-                    self._rule_ids.append(rule.rule_id)  # Ensure it's in our tracking
-                    self._rebuild_rules_ui()
+                logger.error(f"Error checking rule match for UI update: {e}")
         
         # Collapse creation section
         self._collapse_rule_creation()
@@ -418,8 +411,8 @@ class MultiRuleViewContainer:
         if self._on_rule_created:
             self._on_rule_created(rule)
         
-        # Return the updated transaction IDs for external coordination if needed
-        return updated_transaction_ids
+        # Return None since rule application is handled by RuleWorkspace
+        return None
     
     def _handle_rule_creation_cancelled(self) -> None:
         """Handle rule creation cancellation."""
@@ -482,7 +475,6 @@ class MultiRuleViewContainer:
         """
         logger.info(f"Rule {rule_id} deleted from multi-rule view")
         
-        # Remove the specific rule container from UI (optimized approach)
         if self._remove_rule_container(rule_id):
             logger.debug(f"Successfully removed rule container for {rule_id}")
         else:
@@ -490,11 +482,6 @@ class MultiRuleViewContainer:
             # Fallback to rebuild if targeted removal failed
             self._rebuild_rules_ui()
         
-        # NOTE: Do NOT modify transaction data here - let the parent workspace handle it
-        # The workspace will modify the transaction data and then update all components
-        # This prevents double-modification which causes the remaining rules bug
-        
-        # Notify parent component (which will handle transaction data updates)
         if self._on_rule_deleted:
             self._on_rule_deleted(rule_id)
     
@@ -509,37 +496,18 @@ class MultiRuleViewContainer:
         """
         logger.info(f"Rule {rule.rule_id} edited in multi-rule view")
         
-        # Apply rule to all transactions directly using the rule engine
         updated_transaction_ids = None
         if self._all_transactions:
             try:
-                # Apply the updated rule to all transactions
                 updated_transaction_ids = []
                 for transaction_display in self._all_transactions:
                     if rule.matches(transaction_display.transaction_data):
-                        # Execute rule actions and collect updated transaction IDs
-                        # This is simplified - in practice you'd use ActionExecutor
                         updated_transaction_ids.append(transaction_display.display_id)
                         
                 logger.info(f"Updated rule applied to {len(updated_transaction_ids)} transactions")
             except Exception as e:
                 logger.error(f"Error applying updated rule to transactions: {e}")
-        
-        # Instead of rebuilding UI, the existing rule container should already reflect changes
-        # since it's backed by the same rule object that was just updated
-        # We only need to ensure the container is in view mode if it was in edit mode
-        if rule.rule_id in self._rule_containers:
-            try:
-                container = self._rule_containers[rule.rule_id]
-                # The container will automatically reflect the updated rule data
-                # Just ensure it's in the correct mode (should already be view mode)
-                logger.debug(f"Rule container for {rule.rule_id} should reflect updated rule data")
-            except Exception as e:
-                logger.error(f"Error updating rule container for {rule.rule_id}: {e}")
-                # Fallback to rebuilding this specific rule container if needed
-                self._rebuild_rules_ui()
-        
-        # Notify parent component about the rule edit
+
         if self._on_rule_edited:
             try:
                 return self._on_rule_edited(rule)

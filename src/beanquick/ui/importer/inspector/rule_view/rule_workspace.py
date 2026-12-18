@@ -306,31 +306,44 @@ class RuleWorkspace:
     def _handle_rule_created(self, rule: TransactionRule) -> Optional[List[str]]:
         """Handle rule creation events from the container.
         
-        This method handles state management and UI updates for rule creation.
-        It does NOT apply the rule to transactions since that is handled by
-        MultiRuleViewContainer._handle_rule_created() to avoid double application.
+        This method handles both state management and rule application to all transactions.
+        Since this is the central callback for rule creation from both RuleManagementContainer
+        and MultiRuleViewContainer, we need to apply the rule to all transactions here.
         
         Args:
             rule: The created rule
             
         Returns:
-            Optional[List[str]]: None since rule application is handled elsewhere
+            Optional[List[str]]: List of updated transaction IDs if rule was applied
         """
         logger.info(f"Rule created in workspace: {rule.name}")
         
-        # NOTE: Rule application is handled by MultiRuleViewContainer._handle_rule_created()
-        # to avoid duplicate rule application. This method only handles workspace state.
+        # Apply rule to all transactions using the rule engine
         updated_transaction_ids = None
+        if self._all_transactions:
+            try:
+                updated_transaction_ids = self._rule_engine.apply_rule_to_transactions(
+                    rule, self._all_transactions
+                )
+                if updated_transaction_ids:
+                    logger.info(f"Rule '{rule.name}' applied to {len(updated_transaction_ids)} transactions")
+                else:
+                    logger.info(f"Rule '{rule.name}' created but matched no transactions")
+            except Exception as e:
+                logger.error(f"Error applying newly created rule '{rule.name}': {e}")
+                updated_transaction_ids = []
+        else:
+            logger.warning(f"No transactions available to apply rule '{rule.name}' to")
         
         # Handle save logic: update workspace state
         if self._current_transaction_data:
-            # Check if current transaction would be affected by the rule by testing if it matches
+            # Check if current transaction was affected by the rule application
             current_transaction_affected = False
-            try:
-                if rule and rule.matches(self._current_transaction_data.transaction_data):
-                    current_transaction_affected = True
-            except Exception as e:
-                logger.warning(f"Error checking if rule matches current transaction: {e}")
+            if updated_transaction_ids and self._current_transaction_data.display_id in updated_transaction_ids:
+                current_transaction_affected = True
+                # Add the rule ID to the current transaction's applied rules
+                if rule.rule_id not in self._current_transaction_data.applied_rule_ids:
+                    self._current_transaction_data.add_applied_rule(rule.rule_id)
             
             if current_transaction_affected:
                 # Transition to viewing all rules (including the newly created one)
