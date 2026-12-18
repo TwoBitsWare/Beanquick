@@ -187,16 +187,20 @@ class TransactionTable:
                             data_row.payee == row.payee and
                             data_row.narration == row.narration and
                             data_row.amount == row.amount):
-                            if i < len(self._transactions):
-                                selected_transaction = self._transactions[i]
+                            # Use the _transaction_ref from the found data row, not index-based lookup
+                            if hasattr(data_row, '_transaction_ref'):
+                                selected_transaction = data_row._transaction_ref
                             break
         except (AttributeError, IndexError):
-            # If we can't find the transaction, try by index
+            # If we can't find the transaction by _transaction_ref, try by index as last resort
             try:
                 if self._data_store is not None:
                     row_index = self._data_store.index(row)
-                    if 0 <= row_index < len(self._transactions):
-                        selected_transaction = self._transactions[row_index]
+                    if 0 <= row_index < len(self._data_store):
+                        # Use the _transaction_ref from the data store row, not the original transactions list
+                        data_row = self._data_store[row_index]
+                        if hasattr(data_row, '_transaction_ref'):
+                            selected_transaction = data_row._transaction_ref
             except (ValueError, IndexError):
                 selected_transaction = None
         
@@ -415,16 +419,27 @@ class TransactionTable:
     def _find_transaction_row_index(self, transaction_display: TransactionDisplayData) -> int:
         """Find the row index for a specific transaction.
         
+        This method searches through the actual table data store to find the correct
+        row index, which is important after table sorting when the visual order
+        may differ from the original _transactions list order.
+        
         Args:
             transaction_display: The transaction to find
             
         Returns:
             int: Row index, or -1 if not found
         """
-        try:
-            return self._transactions.index(transaction_display)
-        except ValueError:
+        if self._data_store is None:
             return -1
+        
+        # Search through the table data store (which reflects current sorted order)
+        # instead of the original _transactions list
+        for index in range(len(self._data_store)):
+            row_data = self._data_store[index]
+            if hasattr(row_data, '_transaction_ref') and row_data._transaction_ref is transaction_display:
+                return index
+        
+        return -1
     
     def _get_transaction_from_row(self, row) -> Optional[TransactionDisplayData]:
         """Get the TransactionDisplayData associated with a table row.
@@ -439,11 +454,13 @@ class TransactionTable:
             if hasattr(row, '_transaction_ref'):
                 return row._transaction_ref
             
-            # Fallback: find by row index
+            # Fallback: find by row index and use _transaction_ref from data store
             if self._data_store:
                 row_index = self._data_store.index(row)
-                if 0 <= row_index < len(self._transactions):
-                    return self._transactions[row_index]
+                if 0 <= row_index < len(self._data_store):
+                    data_row = self._data_store[row_index]
+                    if hasattr(data_row, '_transaction_ref'):
+                        return data_row._transaction_ref
         except (AttributeError, ValueError, IndexError):
             pass
         

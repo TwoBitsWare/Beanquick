@@ -194,11 +194,6 @@ class TransactionTriageView:
         inspector_widget = self._inspector_controller.view.create_widget()
         return inspector_widget
 
-    def _on_transaction_selected(self, transaction_display_data):
-        """Handle transaction selection."""
-        if self._inspector_controller:
-            self._inspector_controller.update_transaction(transaction_display_data)
-
     def _setup_components(self):
         """Initialize the table and inspector components."""
         # Create transaction table with selection callback
