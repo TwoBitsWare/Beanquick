@@ -137,14 +137,7 @@ class RuleEngine:
         validation_errors = self.validate_rule(rule)
         if validation_errors:
             raise ValueError(f"Rule validation failed: {'; '.join(validation_errors)}")
-        
-        # Check for conflicts with existing rules
-        # conflicts = self.detect_rule_conflicts_for_new_rule(rule)
-        # if conflicts:
-        #     conflict_descriptions = [f"Conflicts with rule '{conflict[1].name}': {conflict[2]}" 
-        #                            for conflict in conflicts]
-        #     raise RuleCreationError(f"Rule conflicts detected: {'; '.join(conflict_descriptions)}")
-        # Save to repository
+
         self._rule_repository.save_rule(rule)
         
         logger.info(f"Created new rule '{name}' with {len(actions)} actions")
@@ -520,12 +513,19 @@ class RuleEngine:
         return updated_rule
 
     def begin_batch_updates(self) -> None:
-        """Begin batch mode for rule statistics updates.
+        """Begin batch mode for rule statistics updates and rule caching.
         
-        During batch mode, rule statistics updates are accumulated in memory
-        without writing to disk. Call end_batch_updates() to persist all changes.
+        During batch mode:
+        - Rule statistics updates are accumulated in memory without writing to disk
+        - Rules are cached in memory for faster matching across multiple transactions
+        
+        Call end_batch_updates() to persist all changes and clear caches.
         """
         self._rule_repository.begin_batch_updates()
+        
+        # Also enable batch mode in the rule matcher for rule caching
+        if self._rule_matcher:
+            self._rule_matcher.start_batch_mode()
 
     def end_batch_updates(self) -> bool:
         """End batch mode and persist all accumulated updates.
@@ -533,7 +533,13 @@ class RuleEngine:
         Returns:
             bool: True if all updates were successfully persisted, False otherwise
         """
-        return self._rule_repository.end_batch_updates()
+        success = self._rule_repository.end_batch_updates()
+        
+        # Also disable batch mode in the rule matcher
+        if self._rule_matcher:
+            self._rule_matcher.end_batch_mode()
+            
+        return success
     
     def validate_rule(self, rule: TransactionRule) -> List[str]:
         """Validate a rule and return list of validation errors.
@@ -893,16 +899,7 @@ class RuleEngine:
             
             # Use reactive update methods on TransactionDisplayData (this is what the UI expects)
             transaction_display.add_applied_rule(rule.rule_id)
-            
-            # REMOVED: Manual status update - let validation system determine the proper status
-            # OLD CODE: transaction_display.update_status(TransactionStatus.CATEGORIZED)
-            # NEW BEHAVIOR: The reactive validation system will:
-            # 1. Detect the field changes (applied_rule_ids, destination_account)
-            # 2. Run validation on the updated transaction
-            # 3. Set status to CATEGORIZED if validation passes
-            # 4. Keep status as NEEDS_REVIEW if validation fails
-            
-            # Also set metadata on the underlying TransactionData for consistency with importers
+
             transaction_data = transaction_display.transaction_data
             if transaction_data.metadata is None:
                 transaction_data.metadata = {}

@@ -63,7 +63,63 @@ class SQLiteRuleMatcher:
             "early_terminations": 0
         }
         
+        # Batch processing cache
+        self._cached_rules: Optional[List[TransactionRule]] = None
+        self._batch_mode_active = False
+        
         logger.debug(f"SQLiteRuleMatcher initialized for importer: {self._importer_id}")
+    
+    def start_batch_mode(self) -> None:
+        """Start batch mode by loading and caching all enabled rules.
+        
+        This dramatically improves performance when processing multiple transactions
+        by loading rules once instead of querying the database for each transaction.
+        """
+        if self._batch_mode_active:
+            logger.warning("Batch mode already active")
+            return
+        
+        logger.debug(f"Starting batch mode for importer {self._importer_id}")
+        
+        # Load all enabled rules for this importer and cache them
+        self._cached_rules = self._repository.get_all_enabled_rules()
+        self._batch_mode_active = True
+        
+        logger.debug(f"Cached {len(self._cached_rules)} rules for batch processing")
+    
+    def end_batch_mode(self) -> None:
+        """End batch mode and clear the rule cache."""
+        if not self._batch_mode_active:
+            logger.warning("Batch mode not active")
+            return
+        
+        logger.debug(f"Ending batch mode for importer {self._importer_id}")
+        
+        self._cached_rules = None
+        self._batch_mode_active = False
+        
+        logger.debug("Rule cache cleared")
+    
+    def is_batch_mode_active(self) -> bool:
+        """Check if batch mode is currently active.
+        
+        Returns:
+            bool: True if batch mode is active, False otherwise
+        """
+        return self._batch_mode_active
+    
+    def get_batch_mode_info(self) -> Dict[str, Any]:
+        """Get information about the current batch mode state.
+        
+        Returns:
+            Dictionary with batch mode status and statistics
+        """
+        return {
+            "batch_mode_active": self._batch_mode_active,
+            "cached_rules_count": len(self._cached_rules) if self._cached_rules else 0,
+            "cache_hits": self._stats["cache_hits"],
+            "total_queries": self._stats["queries_executed"]
+        }
     
     def find_matching_rules(self, transaction: Optional[TransactionData]) -> List[TransactionRule]:
         """Find all rules that match a transaction using SQLite optimization.
@@ -118,8 +174,7 @@ class SQLiteRuleMatcher:
     def find_first_matching_rule(self, transaction: Optional[TransactionData]) -> Optional[TransactionRule]:
         """Find the first (highest priority) rule that matches a transaction.
         
-        This is optimized for cases where only one rule is needed, using
-        SQLite's LIMIT clause for maximum efficiency.
+        Matching runs in Python, so the candidate list is not truncated first.
         
         Args:
             transaction: The transaction to find a matching rule for
@@ -133,8 +188,7 @@ class SQLiteRuleMatcher:
         self._stats["queries_executed"] += 1
         
         try:
-            # Use a small limit for first match optimization
-            candidate_rules = self._get_optimized_candidates(transaction, limit=10)
+            candidate_rules = self._get_optimized_candidates(transaction)
             
             # Evaluate candidates until first match
             for rule in candidate_rules:
@@ -158,9 +212,10 @@ class SQLiteRuleMatcher:
         return None
     
     def _get_optimized_candidates(self, transaction: TransactionData, limit: Optional[int] = None) -> List[TransactionRule]:
-        """Get candidate rules using SQLite query optimization.
+        """Get candidate rules using SQLite query optimization or cached rules.
         
-        This method builds dynamic SQL queries based on transaction properties
+        In batch mode, uses cached rules for maximum performance.
+        Otherwise, builds dynamic SQL queries based on transaction properties
         to leverage SQLite's indexes and query planner for optimal performance.
         
         Args:
@@ -170,6 +225,19 @@ class SQLiteRuleMatcher:
         Returns:
             List of candidate TransactionRule objects in priority order
         """
+        # Use cached rules if in batch mode
+        if self._batch_mode_active and self._cached_rules is not None:
+            self._stats["cache_hits"] += 1
+            
+            # The cache is already the full enabled set. Slicing here runs before
+            # rule.matches and drops a later match.
+            candidates = self._cached_rules
+            
+            logger.debug(f"Using cached rules: {len(candidates)} candidate rules")
+            
+            return candidates
+        
+        # Fall back to database query for non-batch mode
         # Build base query for enabled rules with priority ordering
         query = RuleQuery(
             importer_id=self._importer_id,
@@ -179,43 +247,13 @@ class SQLiteRuleMatcher:
         )
         
         # Add transaction-specific optimizations
-        self._apply_transaction_filters(query, transaction)
-        
-        # Execute optimized query
         candidates = self._repository.query_rules(query)
         
         logger.debug(f"SQLite query returned {len(candidates)} candidate rules "
                     f"{'(limited)' if limit else '(unlimited)'}")
         
         return candidates
-    
-    def _apply_transaction_filters(self, query: RuleQuery, transaction: TransactionData) -> None:
-        """Apply transaction-specific filters to optimize the SQLite query.
-        
-        This method analyzes the transaction and adds appropriate filters
-        to the RuleQuery to leverage SQLite indexes and reduce the result set.
-        
-        Args:
-            query: RuleQuery to modify with filters
-            transaction: Transaction to analyze for filter opportunities
-        """
-        # For now, we rely on SQLite's general optimization
-        # Future enhancements could add:
-        # - Payee pattern matching at database level
-        # - Amount range filtering
-        # - Date-based filtering
-        # - Field-specific indexing
-        
-        # Example of potential optimizations (commented for future implementation):
-        # if hasattr(transaction, 'payee') and transaction.payee:
-        #     query.payee_pattern = transaction.payee
-        # 
-        # if hasattr(transaction, 'amount') and transaction.amount is not None:
-        #     query.amount_min = transaction.amount * 0.9
-        #     query.amount_max = transaction.amount * 1.1
-        
-        pass
-    
+
     def detect_rule_conflicts(self) -> List[Tuple[TransactionRule, TransactionRule, str]]:
         """Detect potential conflicts between rules using SQLite analytics.
         
@@ -312,6 +350,8 @@ class SQLiteRuleMatcher:
                     "rules_evaluated": self._stats["rules_evaluated"],
                     "cache_hits": self._stats["cache_hits"],
                     "early_terminations": self._stats["early_terminations"],
+                    "batch_mode_active": self._batch_mode_active,
+                    "cached_rules_count": len(self._cached_rules) if self._cached_rules else 0,
                     "avg_rules_per_query": (
                         self._stats["rules_evaluated"] / max(self._stats["queries_executed"], 1)
                     )
@@ -431,7 +471,6 @@ class SQLiteRuleMatcher:
                 importer_id=self._importer_id,
                 is_enabled=True,
                 order_by="priority DESC, application_count DESC",
-                limit=limit * 2  # Get more to account for filtering
             )
             
             rules = self._repository.query_rules(query)
