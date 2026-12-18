@@ -2,7 +2,7 @@ from rubicon.objc import SEL, NSPoint, at, objc_method, objc_property
 from travertino.size import at_least
 from toga.constants import CENTER, JUSTIFY, LEFT, RIGHT
 from toga_cocoa.colors import native_color
-from toga.colors import color as parse_color
+from toga.colors import Color
 
 
 import toga
@@ -41,14 +41,22 @@ class CustomTogaTable(NSTableView):
     # TableDataSource methods
     @objc_method
     def numberOfRowsInTableView_(self, table) -> int:
-        return len(self.interface.data) if self.interface.data else 0
+        try:
+            data = self.interface.data
+        except AttributeError:
+            return 0
+        return len(data) if data else 0
 
     @objc_method
     def tableView_viewForTableColumn_row_(self, table, column, row: int):
         data_row = self.interface.data[row]
-        col_identifier = str(column.identifier)
-
-        value = getattr(data_row, col_identifier, None)
+        toga_column = getattr(column, "toga_column", None)
+        if toga_column is not None:
+            value = toga_column.value(data_row)
+            col_identifier = getattr(toga_column, "accessor", None) or str(column.identifier)
+        else:
+            col_identifier = str(column.identifier)
+            value = getattr(data_row, col_identifier, None)
 
         # if the value is a widget itself, just draw the widget!
         if isinstance(value, toga.Widget):
@@ -111,7 +119,7 @@ class CustomTogaTable(NSTableView):
         if color_val:
             # If a color is found, convert it to a native NSColor and apply it.
             try:
-                tcv.textField.textColor = native_color(parse_color(color_val))
+                tcv.textField.textColor = native_color(Color.parse(color_val))
             except Exception as e:
                 print(f"Error setting text color: {e}")
 
@@ -221,15 +229,10 @@ class Table(Widget):
 
         # Create columns for the table
         self.columns = []
-        if self.interface.headings:
-            for index, (heading, accessor) in enumerate(
-                zip(self.interface.headings, self.interface.accessors)
-            ):
-                self._insert_column(index, heading, accessor)
-        else:
+        if not self.interface._show_headings:
             self.native_table.setHeaderView(None)
-            for index, accessor in enumerate(self.interface.accessors):
-                self._insert_column(index, None, accessor)
+        for index, toga_column in enumerate(self.interface._columns):
+            self._insert_column(index, toga_column)
 
         self.native_table.delegate = self.native_table
         self.native_table.dataSource = self.native_table
@@ -245,7 +248,7 @@ class Table(Widget):
     def change_source(self, source):
         self.native_table.reloadData()
 
-    def insert(self, index, item):
+    def source_insert(self, *, index, item):
         # set parent = None if inserting to the root item
         index_set = NSIndexSet.indexSetWithIndex(index)
 
@@ -253,7 +256,7 @@ class Table(Widget):
             index_set, withAnimation=NSTableViewAnimation.EffectNone
         )
 
-    def change(self, item):
+    def source_change(self, *, item):
         row_index = self.interface.data.index(item)
         row_indexes = NSIndexSet.indexSetWithIndex(row_index)
         column_indexes = NSIndexSet.indexSetWithIndexesInRange(
@@ -264,13 +267,13 @@ class Table(Widget):
             row_indexes, columnIndexes=column_indexes
         )
 
-    def remove(self, index, item):
+    def source_remove(self, *, index, item):
         indexes = NSIndexSet.indexSetWithIndex(index)
         self.native_table.removeRowsAtIndexes(
             indexes, withAnimation=NSTableViewAnimation.EffectNone
         )
 
-    def clear(self):
+    def source_clear(self):
         self.native_table.reloadData()
 
     def get_selection(self):
@@ -322,9 +325,10 @@ class Table(Widget):
                 if "max_width" in options:
                     column.maxWidth = options["max_width"]
 
-    def _insert_column(self, index, heading, accessor):
-        # This method is now simplified, the width logic is moved.
+    def _insert_column(self, index, toga_column):
+        accessor = getattr(toga_column, "accessor", None) or str(id(toga_column))
         column = NSTableColumn.alloc().initWithIdentifier(accessor)
+        column.toga_column = toga_column
         sort_descriptor = NSSortDescriptor.alloc().initWithKey(
             accessor, ascending=True
         )
@@ -334,11 +338,12 @@ class Table(Widget):
         if index != len(self.columns) - 1:
             self.native_table.moveColumn(len(self.columns) - 1, toColumn=index)
 
+        heading = getattr(toga_column, "heading", None)
         if heading is not None:
             column.headerCell.stringValue = heading
 
-    def insert_column(self, index, heading, accessor):
-        self._insert_column(index, heading, accessor)
+    def insert_column(self, index, column):
+        self._insert_column(index, column)
         self.native_table.sizeToFit()
 
     def remove_column(self, index):

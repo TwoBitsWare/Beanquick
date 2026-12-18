@@ -64,7 +64,7 @@ class TransactionTable:
         
         # Create the table widget
         self._table = toga.Table(
-            headings=column_headers,
+            columns=column_headers,
             data=self._data_store,
             style=Pack(flex=1),
             on_select=self._handle_selection_change

@@ -108,7 +108,7 @@ class ConfigBox(toga.Box):
 
     def _create_defaults_tab(self):
         """Create the defaults configuration tab."""
-        defaults_box = toga.Box(style=Pack(direction=COLUMN, padding=10))
+        defaults_box = toga.Box(style=Pack(direction=COLUMN, margin=10))
         
         # Title
         title_label = toga.Label(
@@ -160,7 +160,7 @@ class ConfigBox(toga.Box):
 
     def _create_aliases_tab(self):
         """Create the aliases configuration tab."""
-        aliases_box = toga.Box(style=Pack(direction=COLUMN, padding=10))
+        aliases_box = toga.Box(style=Pack(direction=COLUMN, margin=10))
         
         # Title and description
         title_label = toga.Label(
@@ -212,7 +212,7 @@ class ConfigBox(toga.Box):
 
     def _create_templates_tab(self):
         """Create the templates configuration tab."""
-        templates_box = toga.Box(style=Pack(direction=COLUMN, padding=10))
+        templates_box = toga.Box(style=Pack(direction=COLUMN, margin=10))
         
         # Title and description
         title_label = toga.Label(

@@ -11,6 +11,8 @@ from typing import List, Dict, Optional, Any, Union
 import base64
 
 
+from toga.sources import AccessorColumn
+
 import toga
 from toga.style import Pack
 
@@ -575,8 +577,7 @@ class HelpWindow(toga.Window):
         
         # Create table with topics
         table = toga.Table(
-            headings=["Help Topic"],
-            accessors=["name"],
+            columns=[AccessorColumn("Help Topic", "name")],
             data=topics_data,
             on_select=self._on_topic_selected,
             style=Pack(margin=1, flex=1)
