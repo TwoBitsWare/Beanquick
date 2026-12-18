@@ -43,9 +43,11 @@ def create_display_transactions(transactions: List[TransactionData]) -> List[Tra
             display_id=f"triage_{id(transaction)}"
         )
         
-        # Set source account from metadata if available (from importer)
+        # Set accounts from metadata if available (from importer)
         if transaction.metadata and transaction.metadata.get('source_account'):
             transaction_display.source_account = transaction.metadata['source_account']
+        if transaction.metadata and transaction.metadata.get('destination_account'):
+            transaction_display.destination_account = transaction.metadata['destination_account']
         
         display_transactions.append(transaction_display)
     
