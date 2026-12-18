@@ -22,13 +22,14 @@ from beanquick.importers.rules.engine import RuleEngine
 from beanquick.importers.rules.rule_components import (
     LogicalOperator, Field, Operator, ActionType
 )
-from beanquick.ui.importer.transaction_review.models import TransactionDisplayData, ObserverType
+from beanquick.ui.importer.transaction_review.models import TransactionDisplayData
 from .rule_management_data import (
     ConditionData, ActionData, 
     create_conditions_block_from_ui_data, create_actions_from_ui_data,
     validate_rule_ui_data, get_field_display_name, get_operator_display_name,
     get_operators_for_field, get_action_display_name, get_required_parameter_for_action,
-    get_parameter_placeholder
+    get_parameter_placeholder, uses_dual_selection, get_target_field_options,
+    get_target_field_display_name, get_source_key_options_from_transaction
 )
 
 logger = logging.getLogger(__name__)
@@ -69,12 +70,20 @@ class ConditionRowWidgets:
 class ActionRowWidgets:
     """Widget references for a single action row to enable efficient updates.
     
-    Similar to ConditionRowWidgets, this stores action row widget references
-    for performance-optimized updates.
+    Supports both traditional text input actions and new metadata selection actions.
+    For SET_FROM_ORIGINAL_ROW action type, source_key_selection and target_field_selection
+    are used instead of parameter_input.
     """
     action_type_selection: toga.Selection
-    parameter_input: toga.TextInput
     row_container: toga.Box
+    
+    # Traditional single parameter input (for existing action types)
+    parameter_input: Optional[toga.TextInput] = None
+    
+    # Dual selection widgets (for SET_FROM_ORIGINAL_ROW action type)
+    source_key_selection: Optional[toga.Selection] = None
+    target_field_selection: Optional[toga.Selection] = None
+    
     add_button: Optional[toga.Button] = None
     remove_button: Optional[toga.Button] = None
     button_box: Optional[toga.Box] = None
@@ -142,6 +151,14 @@ class ActionRowHandler:
     def on_parameter_change(self, widget, **kwargs) -> None:
         """Handle parameter input change."""
         self.container._on_action_parameter_change(self.row_index, widget.value)
+    
+    def on_source_key_change(self, widget, **kwargs) -> None:
+        """Handle source key selection change (for SET_FROM_ORIGINAL_ROW action)."""
+        self.container._on_action_source_key_change(self.row_index, widget.value)
+    
+    def on_target_field_change(self, widget, **kwargs) -> None:
+        """Handle target field selection change (for SET_FROM_ORIGINAL_ROW action)."""
+        self.container._on_action_target_field_change(self.row_index, widget.value)
     
     def on_add_clicked(self, widget, **kwargs) -> None:
         """Handle add button click."""
@@ -227,8 +244,7 @@ class RuleManagementContainer:
         
         # Transaction data integration for reactive updates
         self._transaction_data: Optional[TransactionDisplayData] = None
-        self._data_observer_id: Optional[str] = None
-        
+
         # Handler registries for row-based event handling
         self._condition_handlers: Dict[int, ConditionRowHandler] = {}
         self._action_handlers: Dict[int, ActionRowHandler] = {}
@@ -336,6 +352,29 @@ class RuleManagementContainer:
         # Ensure action type has a value
         if not action_data.action_type and ActionType:
             action_data.action_type = list(ActionType)[0]
+        
+        # Clear inappropriate parameters for the current action type
+        if action_data.action_type:
+            if action_data.action_type in (ActionType.SET_FROM_ORIGINAL_ROW, ActionType.APPEND_FROM_ORIGINAL_ROW):
+                # These actions should only have source_key and target_field parameters
+                valid_params = {}
+                if "source_key" in action_data.parameters:
+                    valid_params["source_key"] = action_data.parameters["source_key"]
+                if "target_field" in action_data.parameters:
+                    valid_params["target_field"] = action_data.parameters["target_field"]
+                action_data.parameters = valid_params
+            elif action_data.action_type == ActionType.REMOVE_PAYEE:
+                # This action should have no parameters
+                action_data.parameters = {}
+            else:
+                # Other actions should only have their required parameter
+                required_param = get_required_parameter_for_action(action_data.action_type)
+                if required_param and required_param in action_data.parameters:
+                    # Keep only the required parameter
+                    action_data.parameters = {required_param: action_data.parameters[required_param]}
+                elif not required_param:
+                    # If no required parameter, clear all parameters
+                    action_data.parameters = {}
 
     @property
     def is_view_mode(self) -> bool:
@@ -446,8 +485,7 @@ class RuleManagementContainer:
             transaction_data: TransactionDisplayData to use for auto-population (None to clear)
         """
         # Clean up previous observers
-        self._cleanup_transaction_observers()
-        
+
         # Store previous mode for comparison
         old_mode = self._is_view_mode
         
@@ -468,12 +506,7 @@ class RuleManagementContainer:
                 self._rebuild_container_ui()
         
         if transaction_data and not self._is_view_mode:
-            # Set up observers for reactive updates
-            self._setup_transaction_observers()
-            
-            # Auto-populate if creating new rule (not viewing existing)
-            if not self._is_view_mode:
-                self._auto_populate_from_transaction()
+            self._auto_populate_from_transaction()
     
     def _determine_container_mode(self) -> None:
         """Determine whether container should be in view mode or edit mode.
@@ -987,53 +1020,6 @@ class RuleManagementContainer:
         
         logger.debug(f"Auto-population configured: field_change={auto_populate_on_field_change}, "
                     f"preserve_input={preserve_user_input}")
-    
-    def _setup_transaction_observers(self) -> None:
-        """Set up observers for transaction data changes."""
-        if not self._transaction_data:
-            return
-        
-        try:
-            self._data_observer_id = self._transaction_data.add_observer(
-                self._on_transaction_data_changed,
-                ObserverType.DATA_CHANGED
-            )
-            logger.debug("Transaction data observers set up successfully")
-        except Exception as e:
-            logger.error(f"Failed to set up transaction observers: {e}")
-
-    def _cleanup_transaction_observers(self) -> None:
-        """Clean up transaction data observers."""
-        if not self._transaction_data:
-            return
-        
-        try:
-            if self._data_observer_id:
-                self._transaction_data.remove_observer(
-                    self._data_observer_id,
-                    ObserverType.DATA_CHANGED
-                )
-                self._data_observer_id = None
-                logger.debug("Transaction data observers cleaned up")
-        except Exception as e:
-            logger.error(f"Error cleaning up transaction observers: {e}")
-
-    def _on_transaction_data_changed(self, data: TransactionDisplayData, changed_fields: Optional[Set[str]] = None) -> None:
-        """Handle changes in transaction data.
-        
-        This could be used to update rule preview or validation in real-time.
-        For now, we keep it simple and just log the change.
-        
-        Args:
-            data: The TransactionDisplayData that changed
-            changed_fields: Set of field names that changed
-        """
-        # Optional: Show how rule would apply to current transaction
-        # Could highlight matching conditions or show preview results
-        logger.debug(f"Transaction data changed, fields: {changed_fields}")
-        
-        # Future enhancement: Could update rule preview or validation here
-        # For now, keep it simple and just acknowledge the change
 
     # Platform-specific decoration management
     
@@ -1068,12 +1054,6 @@ class RuleManagementContainer:
             except AttributeError:
                 # Fallback if _impl.native is not available
                 logger.debug(f"Could not restore macOS decorations for widget {widget}")
-        
-        # Future: Add decorations for other platforms here
-        # elif sys.platform == 'win32':
-        #     # Windows-specific decorations
-        # elif sys.platform == 'linux':
-        #     # Linux-specific decorations
     
     def _apply_view_mode_decorations(self) -> None:
         """Apply all view mode decorations to current widgets.
@@ -1140,9 +1120,6 @@ class RuleManagementContainer:
         
         # Toggle action rows  
         self._toggle_action_rows_mode()
-        
-        # Update header text
-        self._update_header_text()
         
         # Update button section (this is the only part that needs rebuilding)
         self._update_button_section()
@@ -1255,28 +1232,47 @@ class RuleManagementContainer:
                 if index in self._action_handlers:
                     widgets.action_type_selection.on_change = self._action_handlers[index].on_type_change
             
-            # Toggle parameter input
-            widgets.parameter_input.readonly = self._is_view_mode
-            # Update event handler based on mode
-            if self._is_view_mode:
-                widgets.parameter_input.on_change = None
-            else:
-                # Restore event handler using the stored handler
-                if index in self._action_handlers:
-                    widgets.parameter_input.on_change = self._action_handlers[index].on_parameter_change
+            # Toggle parameter widgets based on action type
+            if widgets.parameter_input:
+                # Traditional text input widget
+                widgets.parameter_input.readonly = self._is_view_mode
+                # Update event handler based on mode
+                if self._is_view_mode:
+                    widgets.parameter_input.on_change = None
+                else:
+                    # Restore event handler using the stored handler
+                    if index in self._action_handlers:
+                        widgets.parameter_input.on_change = self._action_handlers[index].on_parameter_change
+                
+                # Apply appropriate decorations for the new state
+                self._apply_platform_decorations(widgets.parameter_input, is_readonly=self._is_view_mode)
+                
+                # Update placeholder based on mode
+                if self._is_view_mode:
+                    widgets.parameter_input.placeholder = ""
+                else:
+                    # Get current action data to set appropriate placeholder
+                    if index < len(self._actions):
+                        action_data = self._actions[index]
+                        placeholder = self._get_action_parameter_placeholder(action_data.action_type)
+                        widgets.parameter_input.placeholder = placeholder
             
-            # Apply appropriate decorations for the new state
-            self._apply_platform_decorations(widgets.parameter_input, is_readonly=self._is_view_mode)
+            # Toggle dual selection widgets for SET_FROM_ORIGINAL_ROW
+            if widgets.source_key_selection:
+                widgets.source_key_selection.enabled = not self._is_view_mode
+                if self._is_view_mode:
+                    widgets.source_key_selection.on_change = None
+                else:
+                    if index in self._action_handlers:
+                        widgets.source_key_selection.on_change = self._action_handlers[index].on_source_key_change
             
-            # Update placeholder based on mode
-            if self._is_view_mode:
-                widgets.parameter_input.placeholder = ""
-            else:
-                # Get current action data to set appropriate placeholder
-                if index < len(self._actions):
-                    action_data = self._actions[index]
-                    placeholder = self._get_action_parameter_placeholder(action_data.action_type)
-                    widgets.parameter_input.placeholder = placeholder
+            if widgets.target_field_selection:
+                widgets.target_field_selection.enabled = not self._is_view_mode
+                if self._is_view_mode:
+                    widgets.target_field_selection.on_change = None
+                else:
+                    if index in self._action_handlers:
+                        widgets.target_field_selection.on_change = self._action_handlers[index].on_target_field_change
             
             # Toggle button visibility
             if widgets.button_box:
@@ -1288,18 +1284,6 @@ class RuleManagementContainer:
                     # Show buttons by adding button_box to row_container
                     if widgets.button_box not in widgets.row_container.children:
                         widgets.row_container.add(widgets.button_box)
-    
-    def _update_header_text(self) -> None:
-        """Update header text based on current mode.
-        
-        Note: This is a simplified implementation. In a more complex UI,
-        you might need to store references to header labels for direct updates.
-        For now, we'll rely on the button section update to provide visual feedback.
-        """
-        # The header text is recreated in _create_header(), but since we're
-        # avoiding full rebuilds, we'll leave this as a placeholder for now.
-        # The mode change is still clearly indicated by the button changes.
-        pass
     
     def _update_button_section(self) -> None:
         """Update only the button section to reflect current mode.
@@ -1887,29 +1871,47 @@ class RuleManagementContainer:
             on_change=handler.on_type_change if not self._is_view_mode else None
         )
         
-        # Parameter input with appropriate placeholder
-        parameter_placeholder = self._get_action_parameter_placeholder(action_data.action_type)
-        required_param = get_required_parameter_for_action(action_data.action_type) if action_data.action_type else None
-        parameter_value = action_data.get_parameter_value(required_param) if required_param else ""
-        
-        parameter_input = toga.TextInput(
-            value=parameter_value,
-            placeholder=parameter_placeholder if not self._is_view_mode else "",
-            style=Pack(
-                flex=2,
-                margin_right=WIDGET_SPACING if not self._is_view_mode else 0
-            ),
-            readonly=self._is_view_mode,  # Make read-only in view mode
-            on_change=handler.on_parameter_change if not self._is_view_mode else None
-        )
+        # Parameter widgets - check if this action type uses dual selection
+        if action_data.action_type and uses_dual_selection(action_data.action_type):
+            # Create dual selection widgets for SET_FROM_ORIGINAL_ROW
+            source_key_selection, target_field_selection = self._create_dual_selection_widgets(
+                action_data, handler, index
+            )
+            row_box.add(action_type_selection)
+            row_box.add(source_key_selection)
+            row_box.add(target_field_selection)
+            
+            parameter_input = None
+        else:
+            # Create traditional text input for other action types
+            parameter_placeholder = self._get_action_parameter_placeholder(action_data.action_type)
+            required_param = get_required_parameter_for_action(action_data.action_type) if action_data.action_type else None
+            parameter_value = action_data.get_parameter_value(required_param) if required_param else ""
+            
+            # Check if this action type requires no parameters
+            requires_no_parameters = action_data.action_type and required_param is None
+            parameter_readonly = self._is_view_mode or requires_no_parameters
+            
+            parameter_input = toga.TextInput(
+                value=parameter_value,
+                placeholder=parameter_placeholder if not self._is_view_mode and not requires_no_parameters else "",
+                style=Pack(
+                    flex=2,
+                    margin_right=WIDGET_SPACING if not self._is_view_mode else 0
+                ),
+                readonly=bool(parameter_readonly),
+                on_change=handler.on_parameter_change if not parameter_readonly else None
+            )
 
-        # Apply platform-specific decorations based on current mode
-        self._apply_platform_decorations(parameter_input, is_readonly=self._is_view_mode)
-
-        
-        # Add all components to row
-        row_box.add(action_type_selection)
-        row_box.add(parameter_input)
+            # Apply platform-specific decorations based on current mode
+            self._apply_platform_decorations(parameter_input, is_readonly=bool(parameter_readonly))
+            
+            # Add all components to row
+            row_box.add(action_type_selection)
+            row_box.add(parameter_input)
+            
+            source_key_selection = None
+            target_field_selection = None
         
         # Add/Remove buttons (always create but control visibility based on mode)
         button_box = toga.Box(
@@ -1951,8 +1953,10 @@ class RuleManagementContainer:
         # Performance optimization: Store widget references for efficient updates
         widgets = ActionRowWidgets(
             action_type_selection=action_type_selection,
-            parameter_input=parameter_input,
             row_container=row_box,
+            parameter_input=parameter_input,
+            source_key_selection=source_key_selection,
+            target_field_selection=target_field_selection,
             add_button=add_button,
             remove_button=remove_button,
             button_box=button_box
@@ -1966,6 +1970,66 @@ class RuleManagementContainer:
         self._action_row_widgets[index] = widgets
         
         return row_box
+    
+    def _create_dual_selection_widgets(self, action_data: ActionData, handler: ActionRowHandler, index: int) -> tuple[toga.Selection, toga.Selection]:
+        """Create dual selection widgets for SET_FROM_ORIGINAL_ROW action type.
+        
+        Args:
+            action_data: The action data for this row
+            handler: The action row handler
+            index: The row index
+            
+        Returns:
+            tuple: (source_key_selection, target_field_selection)
+        """
+        # Source key selection - populated from transaction metadata
+        source_key_items = get_source_key_options_from_transaction(self._transaction_data)
+        current_source_key = action_data.get_source_key()
+        
+        # Determine initial value for source key selection
+        initial_source_value = None
+        if source_key_items:  # Only set a value if there are items
+            if current_source_key and current_source_key in source_key_items:
+                initial_source_value = current_source_key
+            else:
+                initial_source_value = source_key_items[0]
+        
+        source_key_selection = toga.Selection(
+            items=source_key_items,
+            value=initial_source_value,
+            style=Pack(
+                flex=1,
+                margin_right=WIDGET_SPACING
+            ),
+            enabled=not self._is_view_mode,
+            on_change=handler.on_source_key_change if not self._is_view_mode else None
+        )
+        
+        # Target field selection - predefined target fields
+        target_field_items = [get_target_field_display_name(field) for field in get_target_field_options()]
+        current_target_field = action_data.get_target_field()
+        current_target_display = get_target_field_display_name(current_target_field) if current_target_field else None
+        
+        # Determine initial value for target field selection
+        initial_target_value = None
+        if target_field_items:  # Only set a value if there are items
+            if current_target_display and current_target_display in target_field_items:
+                initial_target_value = current_target_display
+            else:
+                initial_target_value = target_field_items[0]
+        
+        target_field_selection = toga.Selection(
+            items=target_field_items,
+            value=initial_target_value,
+            style=Pack(
+                flex=1,
+                margin_right=WIDGET_SPACING if not self._is_view_mode else 0
+            ),
+            enabled=not self._is_view_mode,
+            on_change=handler.on_target_field_change if not self._is_view_mode else None
+        )
+        
+        return source_key_selection, target_field_selection
     
     def _get_condition_value_placeholder(self, field: Optional[Field], operator: Optional[Operator]) -> str:
         """Get appropriate placeholder text for condition value input.
@@ -2525,6 +2589,52 @@ class RuleManagementContainer:
         
         logger.debug(f"Action {index} parameter changed to: {parameter_value}")
     
+    def _on_action_source_key_change(self, index: int, source_key: str) -> None:
+        """Handle source key selection changes for SET_FROM_ORIGINAL_ROW and APPEND_FROM_ORIGINAL_ROW actions.
+        
+        Args:
+            index: The index of the action that changed
+            source_key: The selected source key from original_row metadata
+        """
+        if index >= len(self._actions):
+            return
+        
+        action_data = self._actions[index]
+        if action_data.action_type not in (ActionType.SET_FROM_ORIGINAL_ROW, ActionType.APPEND_FROM_ORIGINAL_ROW):
+            return
+        
+        # Set the source key parameter
+        action_data.set_source_key(source_key)
+        
+        logger.debug(f"Action {index} source key changed to: {source_key}")
+    
+    def _on_action_target_field_change(self, index: int, target_field_display_name: str) -> None:
+        """Handle target field selection changes for SET_FROM_ORIGINAL_ROW and APPEND_FROM_ORIGINAL_ROW actions.
+        
+        Args:
+            index: The index of the action that changed
+            target_field_display_name: The display name of the selected target field
+        """
+        if index >= len(self._actions):
+            return
+        
+        action_data = self._actions[index]
+        if action_data.action_type not in (ActionType.SET_FROM_ORIGINAL_ROW, ActionType.APPEND_FROM_ORIGINAL_ROW):
+            return
+        
+        # Find the target field key from display name
+        target_field_key = None
+        for field_key in get_target_field_options():
+            if get_target_field_display_name(field_key) == target_field_display_name:
+                target_field_key = field_key
+                break
+        
+        if target_field_key:
+            # Set the target field parameter
+            action_data.set_target_field(target_field_key)
+        
+        logger.debug(f"Action {index} target field changed to: {target_field_key}")
+    
     def _add_action_after(self, index: int) -> None:
         """Add a new action after the specified index.
         
@@ -2588,20 +2698,41 @@ class RuleManagementContainer:
         if not self._actions_container or index >= len(self._actions):
             return
         
-        # Try optimized widget update if widgets exist
+        action_data = self._actions[index]
+        
+        # Check if we need to rebuild widgets due to widget type change
+        if (index < len(self._action_row_widgets) and 
+            self._action_row_widgets[index] is not None):
+            
+            widgets = self._action_row_widgets[index]
+            if widgets is not None:  # Type guard for mypy
+                needs_dual_selection = action_data.action_type and uses_dual_selection(action_data.action_type)
+                has_dual_selection = widgets.source_key_selection is not None and widgets.target_field_selection is not None
+                has_text_input = widgets.parameter_input is not None
+                
+                # If widget type doesn't match action type, force recreation
+                if (needs_dual_selection and not has_dual_selection) or (not needs_dual_selection and not has_text_input):
+                    logger.debug(f"Action row {index} needs widget type change: dual_selection={needs_dual_selection}, has_dual={has_dual_selection}, has_text={has_text_input}")
+                    # Force widget recreation by clearing widget reference
+                    self._action_row_widgets[index] = None
+            
+        # Try optimized widget update if widgets exist and match the required type
         if (index < len(self._action_row_widgets) and 
             self._action_row_widgets[index] is not None):
             
             widgets = self._action_row_widgets[index]
             if widgets is None:  # Type guard for mypy
                 return
-                
-            action_data = self._actions[index]
             
             try:
                 # Temporarily disconnect all event handlers
                 widgets.action_type_selection.on_change = None
-                widgets.parameter_input.on_change = None
+                if widgets.parameter_input:
+                    widgets.parameter_input.on_change = None
+                if widgets.source_key_selection:
+                    widgets.source_key_selection.on_change = None
+                if widgets.target_field_selection:
+                    widgets.target_field_selection.on_change = None
                 
                 # Update action type selection
                 action_type_items = [get_action_display_name(action_type) for action_type in ActionType]
@@ -2612,18 +2743,62 @@ class RuleManagementContainer:
                 if widgets.action_type_selection.value != action_type_value:
                     widgets.action_type_selection.value = action_type_value
                 
-                # Update parameter input
-                required_param = get_required_parameter_for_action(action_data.action_type) if action_data.action_type else None
-                parameter_value = action_data.get_parameter_value(required_param) if required_param else ""
+                # Update parameter widgets based on action type
+                if widgets.parameter_input:
+                    # Traditional text input parameter
+                    required_param = get_required_parameter_for_action(action_data.action_type) if action_data.action_type else None
+                    parameter_value = action_data.get_parameter_value(required_param) if required_param else ""
+                    
+                    if widgets.parameter_input.value != parameter_value:
+                        widgets.parameter_input.value = parameter_value
+                    
+                    # Update readonly state based on whether action requires parameters
+                    requires_no_parameters = action_data.action_type and required_param is None
+                    new_readonly = self._is_view_mode or requires_no_parameters
+                    if widgets.parameter_input.readonly != new_readonly:
+                        widgets.parameter_input.readonly = new_readonly
+                        # Apply platform-specific decorations when readonly state changes
+                        self._apply_platform_decorations(widgets.parameter_input, is_readonly=bool(new_readonly))
+                    
+                    # Update placeholder
+                    if not self._is_view_mode and not requires_no_parameters:
+                        new_placeholder = self._get_action_parameter_placeholder(action_data.action_type)
+                        if widgets.parameter_input.placeholder != new_placeholder:
+                            widgets.parameter_input.placeholder = new_placeholder
+                    elif self._is_view_mode or requires_no_parameters:
+                        if widgets.parameter_input.placeholder != "":
+                            widgets.parameter_input.placeholder = ""
                 
-                if widgets.parameter_input.value != parameter_value:
-                    widgets.parameter_input.value = parameter_value
-                
-                # Update placeholder
-                if not self._is_view_mode:
-                    new_placeholder = self._get_action_parameter_placeholder(action_data.action_type)
-                    if widgets.parameter_input.placeholder != new_placeholder:
-                        widgets.parameter_input.placeholder = new_placeholder
+                elif widgets.source_key_selection and widgets.target_field_selection:
+                    # Dual selection widgets for SET_FROM_ORIGINAL_ROW
+                    # Update source key selection
+                    source_key_items = get_source_key_options_from_transaction(self._transaction_data)
+                    current_source_key = action_data.get_source_key()
+                    
+                    if widgets.source_key_selection.items != source_key_items:
+                        widgets.source_key_selection.items = source_key_items
+                    if widgets.source_key_selection.value != current_source_key:
+                        if source_key_items:  # Only set a value if there are items
+                            if current_source_key and current_source_key in source_key_items:
+                                widgets.source_key_selection.value = current_source_key
+                            else:
+                                # Set to first available item if current is not valid
+                                widgets.source_key_selection.value = source_key_items[0]
+                    
+                    # Update target field selection
+                    target_field_items = [get_target_field_display_name(field) for field in get_target_field_options()]
+                    current_target_field = action_data.get_target_field()
+                    current_target_display = get_target_field_display_name(current_target_field) if current_target_field else None
+                    
+                    if widgets.target_field_selection.items != target_field_items:
+                        widgets.target_field_selection.items = target_field_items
+                    if widgets.target_field_selection.value != current_target_display:
+                        if target_field_items:  # Only set a value if there are items
+                            if current_target_display and current_target_display in target_field_items:
+                                widgets.target_field_selection.value = current_target_display
+                            else:
+                                # Set to first available item if current is not valid
+                                widgets.target_field_selection.value = target_field_items[0]
                 
                 # Update button states
                 if not self._is_view_mode and widgets.remove_button:
@@ -2639,7 +2814,18 @@ class RuleManagementContainer:
                 if index in self._action_handlers:
                     handler = self._action_handlers[index]
                     widgets.action_type_selection.on_change = handler.on_type_change
-                    widgets.parameter_input.on_change = handler.on_parameter_change
+                    
+                    # Reconnect parameter widgets based on type and readonly state
+                    if widgets.parameter_input:
+                        # Only connect handler if not readonly
+                        if not widgets.parameter_input.readonly:
+                            widgets.parameter_input.on_change = handler.on_parameter_change
+                        else:
+                            widgets.parameter_input.on_change = None
+                    if widgets.source_key_selection:
+                        widgets.source_key_selection.on_change = handler.on_source_key_change
+                    if widgets.target_field_selection:
+                        widgets.target_field_selection.on_change = handler.on_target_field_change
         
         # Fallback to widget recreation if optimization failed
         logger.debug(f"Action row {index} falling back to widget recreation")
@@ -2720,9 +2906,6 @@ class RuleManagementContainer:
         # Check if name validation passes (minimum requirement)
         has_name_errors = "name" in self._validation_errors
         has_valid_name = bool(self._rule_name and self._rule_name.strip())
-        print(self._validation_errors, self._rule_name)
-        # Enable save button if basic requirements are met
-        # Full validation will be performed on save attempt
         self._save_button.enabled = has_valid_name and not has_name_errors
     
     def validate_rule(self) -> List[str]:
@@ -2857,9 +3040,6 @@ class RuleManagementContainer:
         This method should be called when the container is no longer needed
         to prevent memory leaks and ensure proper cleanup.
         """
-        # Clean up transaction observers first
-        self._cleanup_transaction_observers()
-        
         # Clean up event handlers
         self._condition_handlers.clear()
         self._action_handlers.clear()

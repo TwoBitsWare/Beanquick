@@ -115,12 +115,18 @@ class ActionExecutor:
             self._execute_set_destination_account(action, transaction_display)
         elif action.action_type == ActionType.SET_PAYEE:
             self._execute_set_payee(action, transaction_display)
+        elif action.action_type == ActionType.REMOVE_PAYEE:
+            self._execute_remove_payee(action, transaction_display)
         elif action.action_type == ActionType.ADD_TAG:
             self._execute_add_tag(action, transaction_display)
         elif action.action_type == ActionType.SET_NARRATION:
             self._execute_set_narration(action, transaction_display)
         elif action.action_type == ActionType.APPEND_NARRATION:
             self._execute_append_narration(action, transaction_display)
+        elif action.action_type == ActionType.SET_FROM_ORIGINAL_ROW:
+            self._execute_set_from_original_row(action, transaction_display)
+        elif action.action_type == ActionType.APPEND_FROM_ORIGINAL_ROW:
+            self._execute_append_from_original_row(action, transaction_display)
         else:
             raise NotImplementedError(f"Action type {action.action_type} is not implemented")
     
@@ -202,6 +208,25 @@ class ActionExecutor:
         transaction_display.update_payee(payee)
         
         logger.debug(f"Set payee to '{payee}' for transaction {transaction_display.display_id}")
+    
+    def _execute_remove_payee(self, action: "Action", 
+                             transaction_display: "TransactionDisplayData") -> None:
+        """Execute REMOVE_PAYEE action with transaction display data updates.
+        
+        This method clears the payee field of the transaction display data,
+        which is used for categorization in the triage workflow.
+        
+        Args:
+            action: The REMOVE_PAYEE action to execute
+            transaction_display: The transaction display data to modify
+            
+        Raises:
+            AttributeError: If transaction_display doesn't support payee updates
+        """
+        # Update the payee field to empty string using the reactive update method
+        transaction_display.update_payee("")
+        
+        logger.debug(f"Removed payee for transaction {transaction_display.display_id}")
     
     def _execute_add_tag(self, action: "Action", 
                         transaction_display: "TransactionDisplayData") -> None:
@@ -296,6 +321,128 @@ class ActionExecutor:
         transaction_display.update_narration(new_narration)
         
         logger.debug(f"Appended '{text}' to narration for transaction {transaction_display.display_id}")
+    
+    def _execute_set_from_original_row(self, action: "Action", 
+                                     transaction_display: "TransactionDisplayData") -> None:
+        """Execute SET_FROM_ORIGINAL_ROW action with transaction display data updates.
+        
+        This method copies a value from the original_row metadata to a specified
+        transaction field, enabling dynamic field setting based on source data.
+        
+        Args:
+            action: The SET_FROM_ORIGINAL_ROW action to execute
+            transaction_display: The transaction display data to modify
+            
+        Raises:
+            ValueError: If required parameters are missing or invalid
+            AttributeError: If transaction_display doesn't support field updates
+        """
+        if "source_key" not in action.parameters:
+            raise ValueError("SET_FROM_ORIGINAL_ROW action requires 'source_key' parameter")
+        
+        if "target_field" not in action.parameters:
+            raise ValueError("SET_FROM_ORIGINAL_ROW action requires 'target_field' parameter")
+        
+        source_key = str(action.parameters["source_key"]).strip()
+        target_field = str(action.parameters["target_field"]).strip()
+        
+        if not source_key:
+            raise ValueError("SET_FROM_ORIGINAL_ROW action requires non-empty 'source_key' parameter")
+        
+        if not target_field:
+            raise ValueError("SET_FROM_ORIGINAL_ROW action requires non-empty 'target_field' parameter")
+        
+        metadata = transaction_display.transaction_data.metadata
+        if not metadata or "original_row" not in metadata:
+            logger.warning(f"No original_row metadata available for transaction {transaction_display.display_id}")
+            return
+        
+        original_row = metadata["original_row"]
+        if not isinstance(original_row, dict) or source_key not in original_row:
+            logger.warning(f"Source key '{source_key}' not found in original_row for transaction {transaction_display.display_id}")
+            return
+        
+        source_value = str(original_row[source_key]) if original_row[source_key] is not None else ""
+        
+        if target_field == "payee":
+            transaction_display.update_payee(source_value)
+        elif target_field == "narration":
+            transaction_display.update_narration(source_value if source_value else None)
+        elif target_field == "source_account":
+            transaction_display.update_source_account(source_value)
+        elif target_field == "destination_account":
+            transaction_display.update_destination_account(source_value)
+        else:
+            raise ValueError(f"Unsupported target field '{target_field}' for SET_FROM_ORIGINAL_ROW action")
+        
+        logger.debug(f"Set {target_field} to '{source_value}' from original_row['{source_key}'] for transaction {transaction_display.display_id}")
+    
+    def _execute_append_from_original_row(self, action: "Action", 
+                                        transaction_display: "TransactionDisplayData") -> None:
+        """Execute APPEND_FROM_ORIGINAL_ROW action with transaction display data updates.
+        
+        This method appends a value from the original_row metadata to a specified
+        transaction field, enabling dynamic field appending based on source data.
+        
+        Args:
+            action: The APPEND_FROM_ORIGINAL_ROW action to execute
+            transaction_display: The transaction display data to modify
+            
+        Raises:
+            ValueError: If required parameters are missing or invalid
+            AttributeError: If transaction_display doesn't support field updates
+        """
+        if "source_key" not in action.parameters:
+            raise ValueError("APPEND_FROM_ORIGINAL_ROW action requires 'source_key' parameter")
+        
+        if "target_field" not in action.parameters:
+            raise ValueError("APPEND_FROM_ORIGINAL_ROW action requires 'target_field' parameter")
+        
+        source_key = str(action.parameters["source_key"]).strip()
+        target_field = str(action.parameters["target_field"]).strip()
+        
+        if not source_key:
+            raise ValueError("APPEND_FROM_ORIGINAL_ROW action requires non-empty 'source_key' parameter")
+        
+        if not target_field:
+            raise ValueError("APPEND_FROM_ORIGINAL_ROW action requires non-empty 'target_field' parameter")
+        
+        metadata = transaction_display.transaction_data.metadata
+        if not metadata or "original_row" not in metadata:
+            logger.warning(f"No original_row metadata available for transaction {transaction_display.display_id}")
+            return
+        
+        original_row = metadata["original_row"]
+        if not isinstance(original_row, dict) or source_key not in original_row:
+            logger.warning(f"Source key '{source_key}' not found in original_row for transaction {transaction_display.display_id}")
+            return
+        
+        source_value = str(original_row[source_key]) if original_row[source_key] is not None else ""
+        
+        if not source_value.strip():
+            logger.debug(f"Empty source value for key '{source_key}', skipping append for transaction {transaction_display.display_id}")
+            return
+        
+        if target_field == "payee":
+            current_payee = getattr(transaction_display.transaction_data, 'payee', '') or ''
+            new_payee = f"{current_payee} {source_value}".strip()
+            transaction_display.update_payee(new_payee)
+        elif target_field == "narration":
+            current_narration = getattr(transaction_display.transaction_data, 'narration', '') or ''
+            new_narration = f"{current_narration} {source_value}".strip()
+            transaction_display.update_narration(new_narration if new_narration else None)
+        elif target_field == "source_account":
+            current_account = getattr(transaction_display, 'source_account', '') or ''
+            new_account = f"{current_account} {source_value}".strip()
+            transaction_display.update_source_account(new_account)
+        elif target_field == "destination_account":
+            current_account = getattr(transaction_display, 'destination_account', '') or ''
+            new_account = f"{current_account} {source_value}".strip()
+            transaction_display.update_destination_account(new_account)
+        else:
+            raise ValueError(f"Unsupported target field '{target_field}' for APPEND_FROM_ORIGINAL_ROW action")
+        
+        logger.debug(f"Appended '{source_value}' from original_row['{source_key}'] to {target_field} for transaction {transaction_display.display_id}")
     
     def get_execution_stats(self) -> dict:
         """Get execution statistics for monitoring and debugging.

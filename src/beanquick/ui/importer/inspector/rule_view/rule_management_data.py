@@ -193,9 +193,17 @@ class ActionData:
         if self.action_type is None:
             return False
         
-        required_param = get_required_parameter_for_action(self.action_type)
-        if required_param:
-            return required_param in self.parameters and bool(self.parameters[required_param].strip())
+        if self.action_type in (ActionType.SET_FROM_ORIGINAL_ROW, ActionType.APPEND_FROM_ORIGINAL_ROW):
+            # Special handling for dual parameter actions
+            return (
+                "source_key" in self.parameters and bool(self.parameters["source_key"].strip()) and
+                "target_field" in self.parameters and bool(self.parameters["target_field"].strip())
+            )
+        else:
+            # Standard single parameter handling
+            required_param = get_required_parameter_for_action(self.action_type)
+            if required_param:
+                return required_param in self.parameters and bool(self.parameters[required_param].strip())
         
         return True
     
@@ -220,6 +228,23 @@ class ActionData:
             elif not self.parameters[required_param].strip():
                 param_display = get_parameter_display_name(required_param)
                 errors.append(f"{param_display} cannot be empty")
+        elif self.action_type == ActionType.SET_FROM_ORIGINAL_ROW:
+            # Special validation for dual parameter action
+            if "source_key" not in self.parameters:
+                errors.append("Source key is required for Set From Original Row action")
+            elif not self.parameters["source_key"].strip():
+                errors.append("Source key cannot be empty")
+            
+            if "target_field" not in self.parameters:
+                errors.append("Target field is required for Set From Original Row action")
+            elif not self.parameters["target_field"].strip():
+                errors.append("Target field cannot be empty")
+            
+            # Validate target field is from allowed options
+            if ("target_field" in self.parameters and 
+                self.parameters["target_field"] and
+                self.parameters["target_field"] not in get_target_field_options()):
+                errors.append(f"Invalid target field: {self.parameters['target_field']}")
         
         # Validate account names for SET_SOURCE_ACCOUNT action
         if (self.action_type == ActionType.SET_SOURCE_ACCOUNT and 
@@ -316,6 +341,30 @@ class ActionData:
             self.parameters[parameter_name] = value
         elif parameter_name in self.parameters:
             del self.parameters[parameter_name]
+    
+    # Convenience methods for SET_FROM_ORIGINAL_ROW action type
+    
+    def get_source_key(self) -> str:
+        """Get source key parameter for SET_FROM_ORIGINAL_ROW action."""
+        return self.parameters.get("source_key", "")
+
+    def set_source_key(self, value: str) -> None:
+        """Set source key parameter for SET_FROM_ORIGINAL_ROW action."""
+        if value:
+            self.parameters["source_key"] = value
+        elif "source_key" in self.parameters:
+            del self.parameters["source_key"]
+
+    def get_target_field(self) -> str:
+        """Get target field parameter for SET_FROM_ORIGINAL_ROW action."""
+        return self.parameters.get("target_field", "")
+
+    def set_target_field(self, value: str) -> None:
+        """Set target field parameter for SET_FROM_ORIGINAL_ROW action."""
+        if value:
+            self.parameters["target_field"] = value
+        elif "target_field" in self.parameters:
+            del self.parameters["target_field"]
 
 
 # Field-to-operator mapping utilities
@@ -503,9 +552,11 @@ def get_required_parameter_for_action(action_type: ActionType) -> Optional[str]:
         ActionType.SET_SOURCE_ACCOUNT: "account",
         ActionType.SET_DESTINATION_ACCOUNT: "account",
         ActionType.SET_PAYEE: "payee",
+        ActionType.REMOVE_PAYEE: None,
         ActionType.ADD_TAG: "tag",
         ActionType.SET_NARRATION: "narration",
-        ActionType.APPEND_NARRATION: "text"
+        ActionType.APPEND_NARRATION: "text",
+        ActionType.SET_FROM_ORIGINAL_ROW: None  # Uses dual parameters: source_key + target_field
     }
     return parameter_map.get(action_type)
 
@@ -523,9 +574,11 @@ def get_parameter_placeholder(action_type: ActionType) -> str:
         ActionType.SET_SOURCE_ACCOUNT: "Account name (e.g., Assets:Checking)",
         ActionType.SET_DESTINATION_ACCOUNT: "Account name (e.g., Expenses:Groceries)",
         ActionType.SET_PAYEE: "Payee name",
+        ActionType.REMOVE_PAYEE: "No parameters required",
         ActionType.ADD_TAG: "Tag name",
         ActionType.SET_NARRATION: "New narration text",
-        ActionType.APPEND_NARRATION: "Text to append"
+        ActionType.APPEND_NARRATION: "Text to append",
+        ActionType.SET_FROM_ORIGINAL_ROW: "Select source and target"
     }
     return placeholders.get(action_type, "Parameter value")
 
@@ -562,11 +615,85 @@ def get_action_display_name(action_type: ActionType) -> str:
         ActionType.SET_SOURCE_ACCOUNT: "Set Source Account",
         ActionType.SET_DESTINATION_ACCOUNT: "Set Destination Account",
         ActionType.SET_PAYEE: "Set Payee",
+        ActionType.REMOVE_PAYEE: "Remove Payee",
         ActionType.ADD_TAG: "Add Tag",
         ActionType.SET_NARRATION: "Set Narration",
-        ActionType.APPEND_NARRATION: "Append Narration"
+        ActionType.APPEND_NARRATION: "Append Narration",
+        ActionType.SET_FROM_ORIGINAL_ROW: "Set From Original Row",
+        ActionType.APPEND_FROM_ORIGINAL_ROW: "Append From Original Row"
     }
     return display_names.get(action_type, action_type.value)
+
+
+# Dual selection action helper functions (SET/APPEND_FROM_ORIGINAL_ROW)
+
+def uses_dual_selection(action_type: ActionType) -> bool:
+    """Determine if an action type uses dual selection widgets instead of text input.
+    
+    Args:
+        action_type: The action type to check
+        
+    Returns:
+        bool: True if the action type uses source_key and target_field selections
+    """
+    return action_type in (ActionType.SET_FROM_ORIGINAL_ROW, ActionType.APPEND_FROM_ORIGINAL_ROW)
+
+
+def get_target_field_options() -> List[str]:
+    """Get available target fields for dual selection actions (SET/APPEND_FROM_ORIGINAL_ROW).
+    
+    Returns:
+        List[str]: List of target field keys that can be set or appended from metadata
+    """
+    return [
+        "payee",              # -> transaction_data.payee
+        "narration",          # -> transaction_data.narration  
+        "source_account",     # -> transaction_display.source_account
+        "destination_account" # -> transaction_display.destination_account
+    ]
+
+
+def get_target_field_display_name(field_key: str) -> str:
+    """Get display name for target field.
+    
+    Args:
+        field_key: The target field key
+        
+    Returns:
+        str: Human-readable target field name
+    """
+    display_names = {
+        "payee": "Payee",
+        "narration": "Narration",
+        "source_account": "Source Account", 
+        "destination_account": "Destination Account"
+    }
+    return display_names.get(field_key, field_key.title())
+
+
+def get_source_key_options_from_transaction(transaction_display) -> List[str]:
+    """Get available source keys from transaction original_row metadata.
+    
+    Args:
+        transaction_display: TransactionDisplayData containing metadata
+        
+    Returns:
+        List[str]: List of available original_row keys, sorted
+    """
+    if not transaction_display or not transaction_display.transaction_data.metadata:
+        return []
+    
+    original_row = transaction_display.transaction_data.metadata.get('original_row', {})
+    if not isinstance(original_row, dict):
+        return []
+    
+    # Filter out empty/None values and return sorted keys
+    available_keys = []
+    for key, value in original_row.items():
+        if key and key.strip() and value is not None and str(value).strip():
+            available_keys.append(key)
+    
+    return sorted(available_keys)
 
 
 # Validation utilities

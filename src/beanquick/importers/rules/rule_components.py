@@ -60,9 +60,12 @@ class ActionType(Enum):
     SET_SOURCE_ACCOUNT = "set_source_account"
     SET_DESTINATION_ACCOUNT = "set_destination_account"
     SET_PAYEE = "set_payee"
+    REMOVE_PAYEE = "remove_payee"
     ADD_TAG = "add_tag"
     SET_NARRATION = "set_narration"
     APPEND_NARRATION = "append_narration"
+    SET_FROM_ORIGINAL_ROW = "set_from_original_row"
+    APPEND_FROM_ORIGINAL_ROW = "append_from_original_row"
 
 
 @dataclass(frozen=True)
@@ -446,6 +449,10 @@ class Action:
                 raise ValueError("SET_PAYEE action requires 'payee' parameter")
             # Allow empty payee for clearing
         
+        elif self.action_type == ActionType.REMOVE_PAYEE:
+            # REMOVE_PAYEE action requires no parameters
+            pass
+        
         elif self.action_type == ActionType.ADD_TAG:
             if "tag" not in self.parameters:
                 raise ValueError("ADD_TAG action requires 'tag' parameter")
@@ -462,4 +469,19 @@ class Action:
                 raise ValueError("APPEND_NARRATION action requires 'text' parameter")
             if not self.parameters["text"] or not str(self.parameters["text"]).strip():
                 raise ValueError("APPEND_NARRATION action requires non-empty 'text' parameter")
+
+        elif self.action_type in (
+            ActionType.SET_FROM_ORIGINAL_ROW,
+            ActionType.APPEND_FROM_ORIGINAL_ROW,
+        ):
+            label = self.action_type.name
+            for key in ("source_key", "target_field"):
+                if key not in self.parameters or not str(self.parameters[key]).strip():
+                    raise ValueError(f"{label} action requires non-empty '{key}' parameter")
+            if self.action_type == ActionType.APPEND_FROM_ORIGINAL_ROW:
+                target_field = str(self.parameters["target_field"]).strip()
+                if target_field in ("source_account", "destination_account"):
+                    raise ValueError(
+                        "APPEND_FROM_ORIGINAL_ROW cannot append onto an account field"
+                    )
     
