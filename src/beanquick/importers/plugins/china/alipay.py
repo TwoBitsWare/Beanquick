@@ -7,7 +7,6 @@ TransactionData objects and handles the complex Alipay CSV format.
 """
 
 import csv
-import chardet
 import logging
 from pathlib import Path
 from typing import Set, List, Optional
@@ -17,11 +16,9 @@ from decimal import Decimal
 from ...core.abc import BeanquickImporter
 from ...core.exceptions import DataExtractionError
 from ...core.data import TransactionData, ImporterMetadata, ImporterCapability
+from ...importer_utils import detect_file_encoding
 
 logger = logging.getLogger(__name__)
-
-# Maximum number of bytes to read in order to detect the encoding of a file.
-HEAD_DETECT_MAX_BYTES = 128 * 1024
 
 class AlipayCSVImporter(BeanquickImporter):
     """Comprehensive importer for Alipay CSV statements.
@@ -70,98 +67,6 @@ class AlipayCSVImporter(BeanquickImporter):
             priority=10
         )
         logger.debug(f"Initialized AlipayCSVImporter with account: {default_account}")
-    
-    def _detect_file_encoding(self, filepath: str) -> str:
-        """Detect the encoding of a file using chardet with robust validation.
-        
-        This method attempts to detect the file encoding automatically, with
-        special handling for Chinese encodings commonly used in Alipay files.
-        It validates the detected encoding by trying to read the entire file.
-        
-        Args:
-            filepath: String path to the file to analyze
-            
-        Returns:
-            str: The detected encoding name
-            
-        Raises:
-            DataExtractionError: If encoding cannot be determined
-        """
-        try:
-            # Read a sample of the file for encoding detection
-            with open(filepath, 'rb') as f:
-                raw_data = f.read(HEAD_DETECT_MAX_BYTES)
-                
-            if not raw_data:
-                raise DataExtractionError(
-                    "File is empty",
-                    file_path=filepath,
-                    importer_name=self.__class__.__name__
-                )
-            
-            # Use chardet for automatic detection
-            detection_result = chardet.detect(raw_data)
-            detected_encoding = detection_result.get('encoding')
-            confidence = detection_result.get('confidence', 0)
-            
-            logger.debug(f"Chardet detected encoding: {detected_encoding} "
-                        f"(confidence: {confidence:.2f}) for file: {Path(filepath).name}")
-            
-            # Always try to validate encodings by attempting to read the entire file
-            # Priority order: chardet result first, then fallbacks
-            encodings_to_try = []
-            if detected_encoding:
-                encodings_to_try.append(detected_encoding)
-            
-            # Add common Chinese encodings as fallbacks
-            fallback_encodings = ['gbk', 'gb2312', 'gb18030', 'utf-8', 'utf-8-sig']
-            for enc in fallback_encodings:
-                if enc not in encodings_to_try:
-                    encodings_to_try.append(enc)
-            
-            # Try each encoding and validate by reading the entire file
-            for encoding in encodings_to_try:
-                try:
-                    # Test if we can read the entire file with this encoding
-                    with open(filepath, 'r', encoding=encoding) as f:
-                        # Read the entire file to validate encoding works throughout
-                        f.read()
-                    logger.debug(f"Successfully validated encoding: {encoding}")
-                    return encoding
-                except UnicodeDecodeError as e:
-                    logger.debug(f"Encoding {encoding} failed: {e}")
-                    continue
-                except Exception as e:
-                    logger.debug(f"Unexpected error with encoding {encoding}: {e}")
-                    continue
-            
-            # If all encodings fail, raise detailed error
-            raise DataExtractionError(
-                "Could not determine file encoding",
-                file_path=filepath,
-                importer_name=self.__class__.__name__,
-                details=f"Chardet detected: {detected_encoding} (confidence: {confidence:.2f}), "
-                       f"tried encodings: {encodings_to_try}"
-            )
-            
-        except FileNotFoundError:
-            raise DataExtractionError(
-                f"File not found: {filepath}",
-                file_path=filepath,
-                importer_name=self.__class__.__name__
-            )
-        except PermissionError:
-            raise DataExtractionError(
-                f"Permission denied reading file: {filepath}",
-                file_path=filepath,
-                importer_name=self.__class__.__name__
-            )
-        except Exception as e:
-            raise DataExtractionError(
-                f"Error detecting file encoding: {str(e)}",
-                file_path=filepath,
-                importer_name=self.__class__.__name__
-            ) from e
     
     def _find_data_start_line(self, filepath: str, encoding: str) -> Optional[int]:
         """Find the line number where the actual CSV data starts.
@@ -257,7 +162,7 @@ class AlipayCSVImporter(BeanquickImporter):
             
             # Detect file encoding automatically
             try:
-                encoding = self._detect_file_encoding(filepath)
+                encoding = detect_file_encoding(filepath, self.__class__.__name__)
                 logger.debug(f"Using encoding {encoding} for file {file_path.name}")
             except DataExtractionError:
                 logger.debug(f"File {file_path.name} rejected: could not detect encoding")
@@ -345,7 +250,7 @@ class AlipayCSVImporter(BeanquickImporter):
             logger.info(f"Starting TransactionData extraction from {file_path.name}")
             
             # Detect file encoding automatically with robust fallback handling
-            encoding = self._detect_file_encoding(filepath)
+            encoding = detect_file_encoding(filepath, self.__class__.__name__)
             logger.debug(f"Using encoding {encoding} for extraction from {file_path.name}")
             
             # Find where the actual CSV data starts
