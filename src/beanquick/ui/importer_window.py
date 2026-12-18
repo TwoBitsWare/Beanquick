@@ -73,7 +73,7 @@ class FileSelection:
         Returns:
             bool: True if the file format is supported (PDF or CSV), False otherwise
         """
-        return self.extension.lower() in ['.pdf', '.csv']
+        return self.extension.lower() in ['.pdf', '.csv', '.xlsx']
 
 
 @dataclass
@@ -226,7 +226,7 @@ class ImporterWindow(toga.Window):
             # Open native file dialog with specified configuration
             file_dialog = toga.OpenFileDialog(
                 title="Please select the statement file to convert",
-                file_types=['pdf', 'csv'],
+                file_types=['pdf', 'csv', 'xlsx'],
                 multiple_select=False
             )
             
@@ -282,7 +282,7 @@ class ImporterWindow(toga.Window):
             
             # Check if file format is supported
             file_extension = file_path.suffix.lower()
-            supported_formats = ['.pdf', '.csv']
+            supported_formats = ['.pdf', '.csv', '.xlsx']
             
             if file_extension not in supported_formats:
                 await self._show_error(
@@ -649,8 +649,9 @@ class ImporterWindow(toga.Window):
         logger.debug(f"Starting synchronous extraction for triage: {file_path}")
         
         try:
-            # Use the registry's extraction method to get core TransactionData objects
-            core_transactions = importer_registry.extract_transactions(str(file_path))
+            # Use the already-found importer directly to avoid duplicate registry calls
+            logger.info(f"Extracting transactions from {file_path} using {importer.name}")
+            core_transactions = importer.extract(str(file_path))
             logger.info(f"Successfully extracted {len(core_transactions)} core transactions")
             
             # Convert core transactions to display objects using UI factory
@@ -918,12 +919,7 @@ class ImporterWindow(toga.Window):
             # Reset UI state
             self.import_button.enabled = True
             self.import_button.text = "Import Statement..."
-            
-            # Close the importer window since we've transitioned to triage view
-            # The main window now contains the triage view
-            # logger.debug("Closing importer window after successful transition")
-            # self.close()
-            
+
         except Exception as cleanup_error:
             # Log cleanup errors but don't propagate them
             logger.warning(f"Error during post-transition cleanup: {cleanup_error}", exc_info=True)

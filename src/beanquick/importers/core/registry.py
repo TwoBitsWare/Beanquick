@@ -106,11 +106,15 @@ class ImporterRegistry:
         
         try:
             from ..plugins.china.alipay import AlipayCSVImporter
-            
             self.register(AlipayCSVImporter())
-            
         except ImportError as e:
-            logger.error(f"Fallback registration failed: {e}")
+            logger.error(f"Alipay fallback registration failed: {e}")
+
+        try:
+            from ..plugins.china.wechat import WeChatImporter
+            self.register(WeChatImporter())
+        except ImportError as e:
+            logger.error(f"WeChat fallback registration failed: {e}")
     
     def register(self, importer: BeanquickImporter):
         """Registers a new BeanquickImporter with the registry.
