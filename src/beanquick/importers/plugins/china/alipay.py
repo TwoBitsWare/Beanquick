@@ -386,22 +386,22 @@ class AlipayCSVImporter(BeanquickImporter):
                             metadata=metadata
                         )
                         
-                        # Store account information in metadata for later use
-                        # metadata is guaranteed to be a dict after __post_init__
+                        # The factory credits source_account and debits destination_account.
+                        # Income names the wallet as the destination so Assets:Alipay increases.
                         assert transaction_data.metadata is not None
-                        transaction_data.metadata['source_account'] = self.default_account
-                        
-                        # Determine default account based on transaction direction
                         if transaction_direction == '收入':
-                            # For income, default to Income account (no rule needed initially)
-                            transaction_data.metadata['destination_account'] = "Income:Alipay"
+                            transaction_data.metadata['source_account'] = "Income:Alipay"
+                            transaction_data.metadata['destination_account'] = self.default_account
                         elif transaction_direction == '支出':
+                            transaction_data.metadata['source_account'] = self.default_account
                             # For expenses, set a default that can be overridden by rules
                             if transaction_category:
                                 # Use transaction category for better default categorization
                                 transaction_data.metadata['destination_account'] = f"Expenses:{transaction_category}"
                             else:
                                 transaction_data.metadata['destination_account'] = "Expenses:Unknown"
+                        else:
+                            transaction_data.metadata['source_account'] = self.default_account
                         
                         transactions.append(transaction_data)
                         
