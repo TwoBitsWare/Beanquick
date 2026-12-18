@@ -60,3 +60,18 @@ var/
 
 # Briefcase log files
 logs/
+
+# Python yacc (PLY - Python Lex-Yacc)
+parser.out
+parsetab.py
+
+# Kiro
+.kiro/
+
+# TEMP
+document_form.py
+
+# Local setup for running from source
+.venv/
+.tools/
+.audit/
