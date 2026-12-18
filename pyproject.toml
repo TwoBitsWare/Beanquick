@@ -1,12 +1,19 @@
 # This project was generated with 0.3.23 using template: https://github.com/beeware/briefcase-template @ v0.3.23
+
+[project]
+name = "beanquick"
+requires-python = ">=3.11"
+authors = [
+    {name = "TwoBitsWare", email = "twobitsware@gmail.com"},
+]
+license = "GPL-2.0"
+license-files = ["LICENSE"]
+
 [tool.briefcase]
 project_name = "Beanquick"
 bundle = "com.twobitsware"
 version = "0.2.0"
 url = "https://twobitsware.com/beanquick"
-license.file = "LICENSE"
-author = "TwoBitsWare"
-author_email = "twobitsware@gmail.com"
 
 [tool.briefcase.app.beanquick]
 formal_name = "Beanquick"
@@ -25,10 +32,11 @@ test_sources = [
 requires = [
     "Babel",
     "beancount>=3.1.0",
-    "beangulp",
+    "chardet",
     "beanquery",
     "Jinja2",
     "mistune>=3.0.0",
+    "openpyxl",
     "ply",
     "pytz",
     "PyYAML",
@@ -42,8 +50,7 @@ test_requires = [
 [tool.briefcase.app.beanquick.macOS]
 universal_build = true
 requires = [
-    "toga-cocoa~=0.5.2",
-    "std-nslog~=1.0.3",
+    "toga-cocoa~=0.6.0",
 ]
 cleanup_paths = [
     "Support/Python.xcframework/**/python*/config-*-darwin",
@@ -55,7 +62,7 @@ entitlement."com.apple.security.network.client" = true
 
 [tool.briefcase.app.beanquick.linux]
 requires = [
-    "toga-gtk~=0.5.2",
+    "toga-gtk~=0.6.0",
     # PyGObject 3.52.1 enforces a requirement on libgirepository-2.0-dev. This library
     # isn't available on Debian 12/Ubuntu 22.04. If you don't need to support those (or
     # older) releases, you can remove this version pin. See beeware/toga#3143.
@@ -181,22 +188,21 @@ flatpak_sdk = "org.gnome.Sdk"
 
 [tool.briefcase.app.beanquick.windows]
 requires = [
-    "toga-winforms~=0.5.2",
+    "toga-winforms~=0.6.0",
 ]
 
 # Mobile deployments
 [tool.briefcase.app.beanquick.iOS]
 requires = [
-    "toga-iOS~=0.5.2",
-    "std-nslog~=1.0.3",
+    "toga-iOS~=0.6.0",
 ]
 
 [tool.briefcase.app.beanquick.android]
 requires = [
-    "toga-android~=0.5.2",
+    "toga-android~=0.6.0",
 ]
 
-base_theme = "Theme.MaterialComponents.Light.DarkActionBar"
+base_theme = "Theme.Material3.DayNight"
 
 build_gradle_dependencies = [
     "com.google.android.material:material:1.12.0",
@@ -209,7 +215,7 @@ build_gradle_dependencies = [
 # Web deployments
 [tool.briefcase.app.beanquick.web]
 requires = [
-    "toga-web~=0.5.2",
+    "toga-web~=0.6.0",
 ]
 style_framework = "Shoelace v2.3"
 
