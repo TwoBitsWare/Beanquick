@@ -291,6 +291,10 @@ class ImporterRegistry:
                 file_types.update(getattr(importer.metadata, 'supported_file_types', set()))
         return file_types
     
+    def get_importers(self) -> List[BeanquickImporter]:
+        """Return the registered importer instances."""
+        return list(self._importers)
+
     def get_registered_importers(self) -> List[str]:
         """Returns a list of registered importer class names for debugging.
         

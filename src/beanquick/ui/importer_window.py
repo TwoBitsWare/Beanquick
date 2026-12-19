@@ -18,6 +18,16 @@ from toga.colors import DODGERBLUE, DIMGRAY
 from beanquick.importers.core.registry import importer_registry
 from beanquick.importers.core.exceptions import BeanquickImporterError, FileIdentificationError, DataExtractionError
 from beanquick.importers.importer_utils import get_importer_id
+from beanquick.importers.match_preview import (
+    importer_display_name,
+    match_status_text,
+    match_window_title,
+    picker_file_types,
+    statement_file_hint,
+    unidentified_file_message,
+    unmatched_file_message,
+    unsupported_format_message,
+)
 from beanquick.importers.rules.repository import RuleRepository
 from beanquick.importers.rules.engine import RuleEngine
 
@@ -55,7 +65,7 @@ class FileSelection:
     Attributes:
         path: Path object representing the file location
         filename: Name of the file including extension
-        extension: File extension (e.g., '.pdf', '.csv')
+        extension: File extension (e.g., '.csv', '.xlsx')
         size: File size in bytes
     """
     path: Path
@@ -67,13 +77,16 @@ class FileSelection:
     def is_supported_format(self) -> bool:
         """Check if file format is supported for import.
         
-        Validates that the file extension is one of the supported formats
-        for statement import processing.
+        Validates that the file extension is one of the formats a registered
+        importer can read.
         
         Returns:
-            bool: True if the file format is supported (PDF or CSV), False otherwise
+            bool: True if the file format is supported, False otherwise
         """
-        return self.extension.lower() in ['.pdf', '.csv', '.xlsx']
+        supported = {
+            f".{ext}" for ext in picker_file_types(importer_registry.get_supported_file_types())
+        }
+        return self.extension.lower() in supported
 
 
 @dataclass
@@ -111,7 +124,7 @@ class ImportConfiguration:
         ])
 
 
-class ImporterWindow(toga.Window):
+class ImporterWindow(toga.MainWindow):
     """Statement importer window with essentialist design."""
     
     def __init__(self, title="Beanquick Importer"):
@@ -130,6 +143,7 @@ class ImporterWindow(toga.Window):
         self._selected_file: Optional[FileSelection] = None
         self._import_config: Optional[ImportConfiguration] = None
         self._workflow_context: Dict[str, Any] = {}
+        self._back_command: toga.Command | None = None
         
         self._create_ui()
         logger.info("Importer window initialized")
@@ -174,13 +188,13 @@ class ImporterWindow(toga.Window):
             )
         )
         
-        import_description = toga.Label(
-            "Select a PDF or CSV statement file to convert.",
+        self.import_description = toga.Label(
+            statement_file_hint(importer_registry.get_supported_file_types()),
             style=Pack(font_size=DESCRIPTION_FONT_SIZE, color=DIMGRAY)
         )
         
         import_box = toga.Box(
-            children=[self.import_button, import_description],
+            children=[self.import_button, self.import_description],
             style=Pack(direction=COLUMN, align_items=CENTER)
         )
 
@@ -211,7 +225,7 @@ class ImporterWindow(toga.Window):
         """Handle import button click event.
         
         Opens a native file dialog to allow the user to select a statement file
-        for conversion. Supports PDF and CSV formats only with single file selection.
+        for conversion. Offers the formats registered importers can read.
         Implements graceful error recovery and ensures interface stability.
         
         Args:
@@ -226,7 +240,7 @@ class ImporterWindow(toga.Window):
             # Open native file dialog with specified configuration
             file_dialog = toga.OpenFileDialog(
                 title="Please select the statement file to convert",
-                file_types=['pdf', 'csv', 'xlsx'],
+                file_types=picker_file_types(importer_registry.get_supported_file_types()),
                 multiple_select=False
             )
             
@@ -282,14 +296,15 @@ class ImporterWindow(toga.Window):
             
             # Check if file format is supported
             file_extension = file_path.suffix.lower()
-            supported_formats = ['.pdf', '.csv', '.xlsx']
+            supported_types = importer_registry.get_supported_file_types()
+            supported_formats = {
+                f".{ext}" for ext in picker_file_types(supported_types)
+            }
             
             if file_extension not in supported_formats:
                 await self._show_error(
                     "Unsupported File Format",
-                    f"Unsupported file format '{file_extension}'. "
-                    f"Please select a PDF or CSV file.\n\n"
-                    f"Supported formats: {', '.join(supported_formats)}"
+                    unsupported_format_message(file_extension, supported_types),
                 )
                 await self._reset_to_initial_state()
                 return False
@@ -329,6 +344,16 @@ class ImporterWindow(toga.Window):
             )
             await self._reset_to_initial_state()
             return False
+
+    def _show_matched_importer(self, importer, filename: str) -> None:
+        """Name the matched importer on the picker while the file is read."""
+        importer_name = importer_display_name(importer)
+        self.title = match_window_title(importer_name, filename)
+        if getattr(self, "import_description", None) is not None:
+            self.import_description.text = match_status_text(importer, filename)
+        if getattr(self, "import_button", None) is not None:
+            self.import_button.enabled = False
+            self.import_button.text = f"Reading {importer_name}..."
 
     async def _show_error(self, title: str, message: str):
         """Display an error dialog to the user.
@@ -400,6 +425,12 @@ class ImporterWindow(toga.Window):
         try:
             # Re-enable the import button if it was disabled
             self.import_button.enabled = True
+            self.import_button.text = "Import Statement"
+            if getattr(self, "import_description", None) is not None:
+                self.import_description.text = statement_file_hint(
+                    importer_registry.get_supported_file_types()
+                )
+            self.title = "Beanquick Importer"
             
             # Clear progressive disclosure state
             self._current_state = ImportState.INITIAL
@@ -417,7 +448,21 @@ class ImporterWindow(toga.Window):
             # Log reset errors but don't propagate them to avoid error loops
             logger.error(f"Error during interface reset: {reset_error}", exc_info=True)
 
-    def reset_to_initial_state_with_ui(self):
+    def _show_triage_back_command(self) -> None:
+        """Put Back on this window's toolbar. Toga only gives toolbars to MainWindow."""
+        if self._back_command is None:
+            self._back_command = toga.Command(
+                self.reset_to_initial_state_with_ui,
+                text="Back",
+                tooltip="Choose another statement",
+                shortcut=toga.Key.MOD_1 + toga.Key.OPEN_BRACKET,
+                icon="resources/images/NotoBackArrow.png",
+                group=toga.Group.COMMANDS,
+                order=0,
+            )
+        self.toolbar.add(self._back_command)
+
+    def reset_to_initial_state_with_ui(self, widget=None, **kwargs):
         """Public method to reset window to initial state including UI content.
         
         This method resets both the internal state and restores the original
@@ -426,6 +471,10 @@ class ImporterWindow(toga.Window):
         """
         try:
             logger.debug("Resetting importer window to initial state with UI")
+            if self._back_command is not None:
+                self.toolbar.discard(self._back_command)
+                if self.app is not None:
+                    self.app.commands.discard(self._back_command)
             
             # Reset internal state first
             self._current_state = ImportState.INITIAL
@@ -486,14 +535,16 @@ class ImporterWindow(toga.Window):
                 logger.warning(f"No suitable importer found for file: {selected_file}")
                 await self._show_error(
                     "Unsupported File Format",
-                    f"No importer could be found for the selected file:\n{selected_file.name}\n\n"
-                    f"Please ensure the file is a supported statement format and try again.\n\n"
-                    f"Supported formats include CMB Credit Card CSV files."
+                    unmatched_file_message(
+                        selected_file.name,
+                        [importer_display_name(importer) for importer in importer_registry.get_importers()],
+                    ),
                 )
                 await self._reset_to_initial_state()
                 return
             
             logger.info(f"Found importer: {selected_importer.__class__.__name__}")
+            self._show_matched_importer(selected_importer, selected_file.name)
             
             # Extract importer ID for rule repository configuration
             importer_id = get_importer_id(selected_importer)
@@ -502,10 +553,6 @@ class ImporterWindow(toga.Window):
             
             # Update state to indicate processing has begun
             self._current_state = ImportState.PROCESSING
-            
-            # Disable the import button during processing
-            self.import_button.enabled = False
-            self.import_button.text = "Processing..."
             
             # Create importer-specific RuleRepository before extraction
             logger.debug(f"Creating RuleRepository for importer: {importer_id}")
@@ -689,9 +736,11 @@ class ImporterWindow(toga.Window):
             if isinstance(error, FileIdentificationError):
                 await self._show_error(
                     "File Format Not Supported",
-                    f"Unable to identify the format of '{file_name}'.\n\n"
-                    f"{str(error)}\n\n"
-                    f"Please ensure the file is a supported statement format (e.g., CMB Credit Card CSV) and try again."
+                    unidentified_file_message(
+                        file_name,
+                        [importer_display_name(importer) for importer in importer_registry.get_importers()],
+                        str(error),
+                    ),
                 )
             elif isinstance(error, DataExtractionError):
                 await self._show_error(
@@ -861,7 +910,14 @@ class ImporterWindow(toga.Window):
             # Create the triage view with extracted display transactions and importer-specific rule repository
             logger.debug(f"Creating TransactionTriageView instance with rule repository for importer: {rule_repository._importer_id}")
             beanquick_integration = get_beanquick_integration(self.app)
-            triage_view = TransactionTriageView(app, display_transactions, rule_repository, rule_engine, beanquick_integration)
+            triage_view = TransactionTriageView(
+                app,
+                display_transactions,
+                rule_repository,
+                rule_engine,
+                beanquick_integration,
+                on_back=self.reset_to_initial_state_with_ui,
+            )
             
             # Set source context for success statistics collection
             source_file_path = str(self._selected_file.path) if self._selected_file else "Unknown"
@@ -871,6 +927,7 @@ class ImporterWindow(toga.Window):
             # Create and display the triage view in the importer window
             logger.debug("Displaying triage view in importer window")
             triage_view.show_in_window(self)
+            self._show_triage_back_command()
             
             # Update state to indicate successful completion
             self._current_state = ImportState.COMPLETED
