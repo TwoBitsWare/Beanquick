@@ -6,9 +6,10 @@ TransactionData objects.
 """
 
 import re
+from pathlib import Path
 from typing import List, Tuple
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from enum import Enum
 
 from beancount.core import data, amount, account
@@ -24,6 +25,9 @@ from .core.exceptions import (
 
 
 SOURCE_ID_KEY = "txnid"
+IMPORTER_KEY = "importer"
+SOURCE_FILE_KEY = "source"
+ROW_KEY = "row"
 
 
 def source_transaction_id(transaction_data: TransactionData) -> str | None:
@@ -36,12 +40,55 @@ def source_transaction_id(transaction_data: TransactionData) -> str | None:
     return text or None
 
 
+def _text_meta(value) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def source_file_name(transaction_data: TransactionData) -> str | None:
+    """Return the statement file name stored on the row."""
+    metadata = transaction_data.metadata or {}
+    source_file = _text_meta(metadata.get("source_file"))
+    if source_file is None:
+        return None
+    return Path(source_file).name or source_file
+
+
+def source_row_number(transaction_data: TransactionData) -> Decimal | None:
+    """Return the statement row number as a Beancount number."""
+    metadata = transaction_data.metadata or {}
+    value = metadata.get("row_number")
+    if value is None:
+        identifier = _text_meta(metadata.get("row_identifier"))
+        if identifier and identifier.startswith("row "):
+            value = identifier.split()[1]
+    if value is None or str(value).strip() == "":
+        return None
+    try:
+        return Decimal(str(value).strip())
+    except (InvalidOperation, ValueError):
+        return None
+
+
 def entry_metadata(transaction_data: TransactionData) -> dict:
     """Metadata written onto a Beancount transaction."""
+    metadata = transaction_data.metadata or {}
+    written = {}
     source_id = source_transaction_id(transaction_data)
-    if source_id is None:
-        return {}
-    return {SOURCE_ID_KEY: source_id}
+    if source_id is not None:
+        written[SOURCE_ID_KEY] = source_id
+    importer = _text_meta(metadata.get("importer"))
+    if importer is not None:
+        written[IMPORTER_KEY] = importer
+    source_file = source_file_name(transaction_data)
+    if source_file is not None:
+        written[SOURCE_FILE_KEY] = source_file
+    row_number = source_row_number(transaction_data)
+    if row_number is not None:
+        written[ROW_KEY] = row_number
+    return written
 
 
 def known_source_ids(entries) -> set[str]:
