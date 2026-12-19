@@ -16,7 +16,7 @@ from decimal import Decimal
 from ...beancount_entry_factory import account_if_valid
 from ...core.abc import BeanquickImporter
 from ...core.exceptions import DataExtractionError
-from ...core.data import TransactionData, ImporterMetadata, ImporterCapability
+from ...core.data import TransactionData, ImporterMetadata, ImporterCapability, rejected_transaction
 from ...importer_utils import detect_file_encoding
 
 logger = logging.getLogger(__name__)
@@ -39,7 +39,8 @@ class AlipayCSVImporter(BeanquickImporter):
     """
     
     # Expected column headers for Alipay CSV files
-    EXPECTED_HEADERS: Set[str] = {'交易时间', '交易对方', '商品说明', '收/支', '金额'}
+    IDENTIFICATION_HEADERS = ('交易时间', '交易对方', '商品说明', '收/支', '金额')
+    EXPECTED_HEADERS: Set[str] = set(IDENTIFICATION_HEADERS)
     
     # Additional headers that help with identification
     SECONDARY_HEADERS: Set[str] = {'交易分类', '交易状态', '收/付款方式'}
@@ -228,6 +229,30 @@ class AlipayCSVImporter(BeanquickImporter):
             logger.debug(f"File {filepath} rejected due to error during identification: {e}")
             return False
     
+    def _transaction_id(self, row: dict) -> str:
+        for key in ("交易号", "交易订单号", "商家订单号"):
+            value = str(row.get(key, "") or "").strip()
+            if value:
+                return value
+        return ""
+
+    def _rejected_row(self, row, row_number, filepath: str, error: str) -> TransactionData:
+        original_row = {
+            str(key).strip(): str(value).strip()
+            for key, value in row.items()
+            if key is not None and str(key).strip()
+        }
+        return rejected_transaction(
+            payee=str(row.get("交易对方", "")).strip(),
+            error=error,
+            original_row=original_row,
+            source_file=filepath,
+            importer=self.__class__.__name__,
+            raw_date=str(row.get("交易时间", "")).strip(),
+            raw_amount=str(row.get("金额", "")).strip(),
+            row_number=row_number,
+        )
+
     def extract(self, filepath: str) -> List[TransactionData]:
         """Extract transactions from the file as TransactionData objects.
         
@@ -374,7 +399,8 @@ class AlipayCSVImporter(BeanquickImporter):
                             'transaction_category': transaction_category,
                             'transaction_status': str(row.get('交易状态', '')).strip(),
                             'payment_method': str(row.get('收/付款方式', '')).strip(),
-                            'counterparty_account': str(row.get('对方账号', '')).strip()
+                            'counterparty_account': str(row.get('对方账号', '')).strip(),
+                            'transaction_id': self._transaction_id(row),
                         }
                         
                         # Create TransactionData object
@@ -408,17 +434,12 @@ class AlipayCSVImporter(BeanquickImporter):
                         
                         transactions.append(transaction_data)
                         
-                    except DataExtractionError:
-                        # Re-raise DataExtractionError as-is
-                        raise
-                    except Exception as e:
-                        # Wrap unexpected errors in DataExtractionError
-                        raise DataExtractionError(
-                            f"Error processing row {row_index}",
-                            file_path=filepath,
-                            importer_name=self.__class__.__name__,
-                            details=f"Row data: {dict(row)}\nError: {str(e)}"
-                        ) from e
+                    except DataExtractionError as error:
+                        transactions.append(self._rejected_row(row, row_index, filepath, str(error)))
+                        continue
+                    except Exception as error:
+                        transactions.append(self._rejected_row(row, row_index, filepath, str(error)))
+                        continue
             
             logger.info(f"Successfully extracted {len(transactions)} TransactionData objects from {file_path.name}")
             return transactions

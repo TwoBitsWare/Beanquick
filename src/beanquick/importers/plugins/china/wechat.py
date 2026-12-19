@@ -17,7 +17,7 @@ import openpyxl
 
 from ...core.abc import BeanquickImporter
 from ...core.exceptions import DataExtractionError
-from ...core.data import TransactionData, ImporterMetadata, ImporterCapability
+from ...core.data import TransactionData, ImporterMetadata, ImporterCapability, rejected_transaction
 from ...importer_utils import detect_file_encoding
 
 logger = logging.getLogger(__name__)
@@ -43,7 +43,8 @@ class WeChatImporter(BeanquickImporter):
     """
     
     # Expected column headers for WeChat Excel files
-    EXPECTED_HEADERS: Set[str] = {'交易时间', '交易类型', '交易对方', '商品', '收/支', '金额(元)'}
+    IDENTIFICATION_HEADERS = ('交易时间', '交易类型', '交易对方', '商品', '收/支', '金额(元)')
+    EXPECTED_HEADERS: Set[str] = set(IDENTIFICATION_HEADERS)
     
     # Additional headers that help with identification
     SECONDARY_HEADERS: Set[str] = {'支付方式', '当前状态', '交易单号', '商户单号', '备注'}
@@ -348,6 +349,15 @@ class WeChatImporter(BeanquickImporter):
         
         return self._perform_wechat_identification(headers, has_wechat_indicators, file_path, "CSV")
     
+    def _row_number(self, row_identifier: str) -> int | None:
+        parts = str(row_identifier).split()
+        if len(parts) == 2 and parts[0] == "row":
+            try:
+                return int(parts[1])
+            except ValueError:
+                return None
+        return None
+
     def _parse_transaction_date(self, datetime_str: str, row_identifier: str, filepath: str) -> datetime:
         """Parse transaction datetime string into datetime object.
         
@@ -411,41 +421,14 @@ class WeChatImporter(BeanquickImporter):
     
     def _categorize_transaction(self, transaction_direction: str, transaction_type: str, 
                               counterparty: str, product_desc: str) -> str:
-        """Return the account paired with the WeChat wallet.
-
-        Income and neutral rows use this account as the source. Expense rows use it
-        as the destination. The factory credits the source and debits the destination.
-
-        Args:
-            transaction_direction: 收入/支出 etc.
-            transaction_type: Type of transaction
-            counterparty: Transaction counterparty
-            product_desc: Product description
-
-        Returns:
-            str: The non-wallet account for this row
-        """
+        """Return the income or equity account paired with the WeChat wallet."""
         if transaction_direction == '收入':
             if transaction_type == '微信红包':
                 return "Income:RedPacket"
-            else:
-                return "Income:WeChat"
-        elif transaction_direction == '中性交易':
+            return "Income:WeChat"
+        if transaction_direction == '中性交易':
             return "Equity:WeChat"
-        elif transaction_direction == '支出':
-            if transaction_type == '商户消费':
-                if any(keyword in counterparty for keyword in ['滴滴', '出行']):
-                    return "Expenses:Transportation"
-                elif any(keyword in counterparty for keyword in ['地铁', '公交']):
-                    return "Expenses:Transportation"
-                elif any(keyword in product_desc for keyword in ['餐', '食', '饭']):
-                    return "Expenses:Food"
-                else:
-                    return "Expenses:Shopping"
-            else:
-                return "Expenses:Unknown"
-        
-        return "Expenses:Unknown"
+        return "Income:WeChat"
     
     def _process_transaction_row(self, row_data: dict, row_identifier: str, filepath: str) -> TransactionData:
         """Process a single transaction row into a TransactionData object.
@@ -496,6 +479,7 @@ class WeChatImporter(BeanquickImporter):
             'importer': self.__class__.__name__,
             'source_file': filepath,
             'row_identifier': row_identifier,
+            'row_number': self._row_number(row_identifier),
             'transaction_direction': transaction_direction,
             'transaction_type': transaction_type,
             'transaction_status': row_data.get('当前状态', '').strip(),
@@ -515,17 +499,32 @@ class WeChatImporter(BeanquickImporter):
         )
         
         assert transaction_data.metadata is not None
-        counter_account = self._categorize_transaction(
-            transaction_direction, transaction_type, counterparty, product_desc
-        )
         if transaction_direction in ('收入', '中性交易'):
-            transaction_data.metadata['source_account'] = counter_account
+            transaction_data.metadata['source_account'] = self._categorize_transaction(
+                transaction_direction, transaction_type, counterparty, product_desc
+            )
             transaction_data.metadata['destination_account'] = self.default_account
         else:
             transaction_data.metadata['source_account'] = self.default_account
-            transaction_data.metadata['destination_account'] = counter_account
         
         return transaction_data
+
+    def _rejected_row(self, row, row_number, filepath: str, error: str, amount_key: str) -> TransactionData:
+        original_row = {
+            str(key).strip(): str(value).strip()
+            for key, value in row.items()
+            if key is not None and str(key).strip()
+        }
+        return rejected_transaction(
+            payee=str(row.get("交易对方", "")).strip(),
+            error=error,
+            original_row=original_row,
+            source_file=filepath,
+            importer=self.__class__.__name__,
+            raw_date=str(row.get("交易时间", "")).strip(),
+            raw_amount=str(row.get(amount_key, "")).strip(),
+            row_number=row_number,
+        )
 
     def extract(self, filepath: str) -> List[TransactionData]:
         """Extract transactions from WeChat files (Excel or CSV) as TransactionData objects.
@@ -618,15 +617,12 @@ class WeChatImporter(BeanquickImporter):
                         
                         transactions.append(transaction_data)
                         
-                    except DataExtractionError:
-                        raise
-                    except Exception as e:
-                        raise DataExtractionError(
-                            f"Error processing row {row_index}",
-                            file_path=filepath,
-                            importer_name=self.__class__.__name__,
-                            details=f"Row data: {dict(row)}\nError: {str(e)}"
-                        ) from e
+                    except DataExtractionError as error:
+                        transactions.append(self._rejected_row(row, row_index, filepath, str(error), "金额(元)"))
+                        continue
+                    except Exception as error:
+                        transactions.append(self._rejected_row(row, row_index, filepath, str(error), "金额(元)"))
+                        continue
             
             logger.info(f"Successfully extracted {len(transactions)} TransactionData objects from {file_path.name}")
             return transactions
@@ -728,15 +724,12 @@ class WeChatImporter(BeanquickImporter):
                         
                         transactions.append(transaction_data)
                         
-                    except DataExtractionError:
-                        raise
-                    except Exception as e:
-                        raise DataExtractionError(
-                            f"Error processing row {row_num}",
-                            file_path=filepath,
-                            importer_name=self.__class__.__name__,
-                            details=f"Row data: {row_data}\nError: {str(e)}"
-                        ) from e
+                    except DataExtractionError as error:
+                        transactions.append(self._rejected_row(row_data, row_num, filepath, str(error), "金额(元)"))
+                        continue
+                    except Exception as error:
+                        transactions.append(self._rejected_row(row_data, row_num, filepath, str(error), "金额(元)"))
+                        continue
             
             logger.info(f"Successfully extracted {len(transactions)} TransactionData objects from {file_path.name}")
             return transactions

@@ -81,10 +81,25 @@ def test_wechat_income_and_neutral_enter_the_wallet(tmp_path):
     assert _posting_number(neutral_entry, "Equity:WeChat") == Decimal("-200.00")
 
     expense = by_direction["支出"]
-    expense_entry = BeancountEntryFactory.create_transaction(
-        expense,
-        expense.metadata["source_account"],
-        expense.metadata["destination_account"],
-    )
-    assert _posting_number(expense_entry, "Assets:WeChat") == Decimal("-12.50")
-    assert _posting_number(expense_entry, "Expenses:Shopping") == Decimal("12.50")
+    assert expense.metadata["source_account"] == "Assets:WeChat"
+    assert "destination_account" not in expense.metadata
+
+
+def test_wechat_bad_amount_stays_in_the_list(tmp_path):
+    bill = tmp_path / "wechat_bill.xlsx"
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.append(["微信支付账单明细"])
+    sheet.append(HEADERS)
+    sheet.append(["2026-12-01 09:15:22", "转账", "李四", "/", "收入", "¥88.00", "零钱", "已存入零钱", "4200000001", "", ""])
+    sheet.append(["2026-12-02 12:30:01", "商户消费", "星巴克", "拿铁", "支出", "nope", "零钱", "支付成功", "4200000002", "", ""])
+    workbook.save(bill)
+
+    transactions = WeChatImporter().extract(str(bill))
+    rejected = [txn for txn in transactions if (txn.metadata or {}).get("row_error")]
+
+    assert len(transactions) == 2
+    assert len(rejected) == 1
+    assert rejected[0].metadata["raw_amount"] == "nope"
+    assert rejected[0].metadata["original_row"]["交易对方"] == "星巴克"
+    assert "destination_account" not in rejected[0].metadata

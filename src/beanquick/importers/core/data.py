@@ -126,3 +126,38 @@ class TransactionData:
         # Strip narration if it exists
         if self.narration is not None:
             self.narration = self.narration.strip() if self.narration.strip() else None
+
+
+def rejected_transaction(
+    *,
+    payee: str,
+    error: str,
+    original_row: dict,
+    source_file: str,
+    importer: str,
+    raw_date: str = "",
+    raw_amount: str = "",
+    row_number: str | int | None = None,
+) -> TransactionData:
+    """A visible row whose date or amount could not be read.
+
+    The row stays in the review table. It has no accounts, so it is not saved.
+    """
+    metadata: Dict[str, Any] = {
+        "original_row": original_row,
+        "row_error": error,
+        "raw_date": raw_date,
+        "raw_amount": raw_amount,
+        "importer": importer,
+        "source_file": source_file,
+    }
+    if row_number is not None:
+        metadata["row_number"] = row_number
+    return TransactionData(
+        date=date(1970, 1, 1),
+        payee=payee.strip() or "Unknown",
+        narration=error,
+        amount=Decimal("0"),
+        currency="CNY",
+        metadata=metadata,
+    )
