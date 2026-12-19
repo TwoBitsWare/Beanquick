@@ -445,7 +445,7 @@ class MainState(StateHandler):
                 text='Importer',
                 group=toga.Group.FILE,
                 section=1,
-                icon="resources/images/NotoMagicWand.svg",
+                icon="resources/images/NotoMagicWand.png",
             )
             self.app.commands.add(self._importer_command)
             self.app.main_window.toolbar.add(self._importer_command)

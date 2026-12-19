@@ -70,6 +70,7 @@ parsetab.py
 
 # TEMP
 document_form.py
+tmp/
 
 # Local setup for running from source
 .venv/
