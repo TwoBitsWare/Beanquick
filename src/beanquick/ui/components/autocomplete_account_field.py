@@ -127,7 +127,8 @@ class AutocompleteAccountField:
                         self._setting_suggestion = False
                     return
 
-        # Handle autocompletion with debouncing
+        if self.on_change:
+            self.on_change(widget, **kwargs)
         self._debounced_account_completion(widget)
     
     def _debounced_account_completion(self, widget: toga.TextInput):

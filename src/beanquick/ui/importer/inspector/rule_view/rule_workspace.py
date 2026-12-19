@@ -140,12 +140,14 @@ class RuleWorkspace:
             rule_engine=self._rule_engine,
             on_rule_created=self._handle_rule_created,
             on_cancel=self._handle_rule_cancel,
-            on_rule_deleted=self._handle_rule_deleted
+            on_rule_deleted=self._handle_rule_deleted,
+            account_completer=self._account_completer,
         )
         
         # Create multi-rule view container (for viewing existing rules)
         self._multi_rule_view_container = MultiRuleViewContainer(
             rule_engine=self._rule_engine,
+            account_completer=self._account_completer,
             on_rule_deleted=self._handle_rule_deleted,
             on_rule_created=self._handle_rule_created,
             on_rule_edited=self._handle_rule_edited,

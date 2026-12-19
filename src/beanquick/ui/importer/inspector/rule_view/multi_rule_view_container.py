@@ -51,6 +51,7 @@ class MultiRuleViewContainer:
         on_rule_edited: Optional[Callable[[TransactionRule], Optional[List[str]]]] = None,
         on_scroll_to_bottom: Optional[Callable[[], None]] = None,
         on_no_valid_rules: Optional[Callable[[], None]] = None,
+        account_completer=None,
     ):
         """Initialize the multi-rule view container.
         
@@ -68,6 +69,7 @@ class MultiRuleViewContainer:
         self._on_rule_edited = on_rule_edited
         self._on_scroll_to_bottom = on_scroll_to_bottom
         self._on_no_valid_rules = on_no_valid_rules
+        self._account_completer = account_completer
         
         # Container state
         self._rule_ids: List[str] = []
@@ -322,7 +324,8 @@ class MultiRuleViewContainer:
             self._rule_creation_container = RuleManagementContainer(
                 rule_engine=self._rule_engine,
                 on_rule_created=self._handle_rule_created,
-                on_cancel=self._handle_rule_creation_cancelled
+                on_cancel=self._handle_rule_creation_cancelled,
+                account_completer=self._account_completer,
             )
             self._rule_creation_container.set_transactions(self._all_transactions)
             # Update with transaction data BUT without applied_rule_ids to ensure edit mode
@@ -447,7 +450,8 @@ class MultiRuleViewContainer:
                 on_rule_created=lambda r: None,  # No-op since this is view mode
                 on_cancel=lambda: None,  # No-op since this is view mode
                 on_rule_deleted=lambda rule_id=rule_id: self._handle_rule_deleted(rule_id),
-                on_rule_edited=lambda r: self._handle_rule_edited(r)
+                on_rule_edited=lambda r: self._handle_rule_edited(r),
+                account_completer=self._account_completer,
             )
             container.set_transactions(self._all_transactions)
             

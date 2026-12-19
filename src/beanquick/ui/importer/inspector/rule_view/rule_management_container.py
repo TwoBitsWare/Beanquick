@@ -18,6 +18,7 @@ from toga.style.pack import COLUMN, ROW, START, CENTER, BOLD  # type: ignore
 from toga.constants import DODGERBLUE
 
 from beanquick.importers.rules import TransactionRule
+from beanquick.ui.components.autocomplete_account_field import AutocompleteAccountField
 from beanquick.importers.rules.engine import RuleEngine
 from beanquick.importers.rules.impact import impact_for_rule
 from beanquick.importers.rules.rule_components import (
@@ -80,6 +81,7 @@ class ActionRowWidgets:
     
     # Traditional single parameter input (for existing action types)
     parameter_input: Optional[toga.TextInput] = None
+    uses_account_field: bool = False
     
     # Dual selection widgets (for SET_FROM_ORIGINAL_ROW action type)
     source_key_selection: Optional[toga.Selection] = None
@@ -192,7 +194,8 @@ class RuleManagementContainer:
         on_rule_created: Callable[[TransactionRule], Optional[List[str]]],
         on_cancel: Callable[[], None],
         on_rule_deleted: Optional[Callable[[str], None]] = None,
-        on_rule_edited: Optional[Callable[[TransactionRule], Optional[List[str]]]] = None
+        on_rule_edited: Optional[Callable[[TransactionRule], Optional[List[str]]]] = None,
+        account_completer=None,
     ):
         """Initialize the rule management container.
         
@@ -214,6 +217,7 @@ class RuleManagementContainer:
         self._on_cancel = on_cancel
         self._on_rule_deleted = on_rule_deleted
         self._on_rule_edited = on_rule_edited
+        self._account_completer = account_completer
         
         # Mode management - determines if container is in view, create, or edit mode
         self._is_view_mode: bool = False
@@ -259,6 +263,12 @@ class RuleManagementContainer:
         self._preserve_user_input = False  # Don't override existing user input
         
         logger.debug("RuleManagementContainer initialized.")
+
+    def _action_needs_account_field(self, action_type: Optional[ActionType]) -> bool:
+        """Source and destination actions use the same account autocomplete as the categorizer."""
+        if self._is_view_mode or self._account_completer is None or action_type is None:
+            return False
+        return get_required_parameter_for_action(action_type) == "account"
 
     def set_transactions(self, transactions: List[TransactionDisplayData]) -> None:
         """Remember the current import so a save can report its blast radius."""
@@ -1883,6 +1893,7 @@ class RuleManagementContainer:
             row_box.add(target_field_selection)
             
             parameter_input = None
+            uses_account_field = False
         else:
             # Create traditional text input for other action types
             parameter_placeholder = self._get_action_parameter_placeholder(action_data.action_type)
@@ -1893,23 +1904,37 @@ class RuleManagementContainer:
             requires_no_parameters = action_data.action_type and required_param is None
             parameter_readonly = self._is_view_mode or requires_no_parameters
             
-            parameter_input = toga.TextInput(
-                value=parameter_value,
-                placeholder=parameter_placeholder if not self._is_view_mode and not requires_no_parameters else "",
-                style=Pack(
-                    flex=2,
-                    margin_right=WIDGET_SPACING if not self._is_view_mode else 0
-                ),
-                readonly=bool(parameter_readonly),
-                on_change=handler.on_parameter_change if not parameter_readonly else None
-            )
-
-            # Apply platform-specific decorations based on current mode
-            self._apply_platform_decorations(parameter_input, is_readonly=bool(parameter_readonly))
-            
-            # Add all components to row
-            row_box.add(action_type_selection)
-            row_box.add(parameter_input)
+            uses_account_field = self._action_needs_account_field(action_data.action_type)
+            if uses_account_field and not parameter_readonly:
+                account_field = AutocompleteAccountField(
+                    placeholder=parameter_placeholder,
+                    on_change=handler.on_parameter_change,
+                    account_completer=self._account_completer,
+                    style=Pack(
+                        flex=2,
+                        margin_right=WIDGET_SPACING,
+                    ),
+                )
+                account_field.value = parameter_value
+                parameter_input = account_field.widget
+                row_box.add(action_type_selection)
+                row_box.add(parameter_input)
+                account_field.setup_in_container(row_box)
+            else:
+                uses_account_field = False
+                parameter_input = toga.TextInput(
+                    value=parameter_value,
+                    placeholder=parameter_placeholder if not self._is_view_mode and not requires_no_parameters else "",
+                    style=Pack(
+                        flex=2,
+                        margin_right=WIDGET_SPACING if not self._is_view_mode else 0
+                    ),
+                    readonly=bool(parameter_readonly),
+                    on_change=handler.on_parameter_change if not parameter_readonly else None
+                )
+                self._apply_platform_decorations(parameter_input, is_readonly=bool(parameter_readonly))
+                row_box.add(action_type_selection)
+                row_box.add(parameter_input)
             
             source_key_selection = None
             target_field_selection = None
@@ -1956,6 +1981,7 @@ class RuleManagementContainer:
             action_type_selection=action_type_selection,
             row_container=row_box,
             parameter_input=parameter_input,
+            uses_account_field=uses_account_field,
             source_key_selection=source_key_selection,
             target_field_selection=target_field_selection,
             add_button=add_button,
@@ -2705,9 +2731,14 @@ class RuleManagementContainer:
                 needs_dual_selection = action_data.action_type and uses_dual_selection(action_data.action_type)
                 has_dual_selection = widgets.source_key_selection is not None and widgets.target_field_selection is not None
                 has_text_input = widgets.parameter_input is not None
+                needs_account_field = self._action_needs_account_field(action_data.action_type)
                 
                 # If widget type doesn't match action type, force recreation
-                if (needs_dual_selection and not has_dual_selection) or (not needs_dual_selection and not has_text_input):
+                if (
+                    (needs_dual_selection and not has_dual_selection)
+                    or (not needs_dual_selection and not has_text_input)
+                    or (needs_account_field != widgets.uses_account_field)
+                ):
                     logger.debug(f"Action row {index} needs widget type change: dual_selection={needs_dual_selection}, has_dual={has_dual_selection}, has_text={has_text_input}")
                     # Force widget recreation by clearing widget reference
                     self._action_row_widgets[index] = None
