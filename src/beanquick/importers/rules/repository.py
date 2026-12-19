@@ -56,6 +56,10 @@ class RuleRepository:
         logger.debug(f"Enhanced RuleRepository initialized for importer: {importer_id}")
     
     @property
+    def importer_id(self) -> str:
+        return self._importer_id
+
+    @property
     def importer_name(self) -> str:
         """Get the importer name from the metadata."""
         if self._importer_metadata and self._importer_metadata.name:
