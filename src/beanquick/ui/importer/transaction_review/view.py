@@ -7,6 +7,7 @@ master-detail interface for reviewing imported transactions.
 """
 
 import logging
+from pathlib import Path
 from typing import List, Optional, TYPE_CHECKING, cast
 from enum import Enum
 from datetime import datetime
@@ -15,6 +16,13 @@ import toga
 from toga.style import Pack
 from toga.style.pack import ROW  # type: ignore
 
+from beanquick.importers.account_mapping import (
+    account_if_open,
+    category_of,
+    clear_unopened_accounts,
+    mapping_rule,
+    rule_maps_category,
+)
 from beanquick.ui.importer.transaction_review.transaction_table import TransactionTable
 from beanquick.importers.rules.engine import RuleEngine
 from beanquick.importers.rules.repository import RuleRepository
@@ -42,7 +50,7 @@ class TransactionTriageView:
     selection changes between components and handles window integration.
     """
 
-    def __init__(self, app: toga.App, display_transactions: List[TransactionDisplayData], rule_repository: RuleRepository, rule_engine: RuleEngine, beanquick_integration):
+    def __init__(self, app: toga.App, display_transactions: List[TransactionDisplayData], rule_repository: RuleRepository, rule_engine: RuleEngine, beanquick_integration, on_back=None):
         """Initialize the transaction triage view.
         
         Args:
@@ -67,6 +75,7 @@ class TransactionTriageView:
         self._rule_repository = rule_repository
         self._beanquick_integration = beanquick_integration
         self._rule_engine = rule_engine
+        self._on_back = on_back
         self._controller = TriageViewController(self, self._rule_engine)
         
         # Initialize components
@@ -100,11 +109,13 @@ class TransactionTriageView:
             logger.info(f"Setting up early validation system for {len(self._display_transactions)} transactions")
             
             # Create a single FormValidator instance to share across all transactions
-            form_validator = FormValidator()
-            
-            # Set up validation on each TransactionDisplayData object
+            open_accounts = self._open_account_names()
+            form_validator = FormValidator(open_accounts=open_accounts)
             for transaction_display in self._display_transactions:
+                clear_unopened_accounts(transaction_display, open_accounts)
+                transaction_display.on_destination_mapped = self._save_first_mapping
                 transaction_display.set_validator(form_validator)
+                transaction_display.refresh_status()
                 logger.debug(f"Set up early validation for transaction {transaction_display.display_id}")
             
             logger.info("Early validation system setup completed successfully")
@@ -113,7 +124,43 @@ class TransactionTriageView:
             logger.error(f"Error setting up validation system: {e}", exc_info=True)
             # Don't raise - this shouldn't prevent the view from initializing
             # Components will still work, just without early validation
-    
+
+    def _open_account_names(self) -> set[str]:
+        completer = getattr(self._beanquick_integration, "account_completer", None)
+        if completer is None:
+            return set()
+        return set(completer.accounts or [])
+
+    def _save_first_mapping(self, row: TransactionDisplayData) -> None:
+        """Save a category-to-account rule the first time the user picks an open account."""
+        if getattr(self, "_saving_mapping", False):
+            return
+        account = row.destination_account
+        open_accounts = self._open_account_names()
+        if account_if_open(account, open_accounts) != account:
+            return
+        found = category_of(row.transaction_data)
+        if found is None or self._rule_engine is None:
+            return
+        key, value = found
+        if any(rule_maps_category(rule, key, value) for rule in self._rule_engine.get_all_rules()):
+            return
+        rule = mapping_rule(row.transaction_data, account)
+        if rule is None:
+            return
+        self._saving_mapping = True
+        try:
+            self._rule_engine.create_rule(rule.name, rule.conditions_block, rule.actions)
+            for other in self._display_transactions:
+                if other is row or other.destination_account:
+                    continue
+                if category_of(other.transaction_data) == found:
+                    other.update_destination_account(account)
+        except Exception as error:
+            logger.error(f"Could not save the category mapping: {error}")
+        finally:
+            self._saving_mapping = False
+
     def _apply_rules_after_validation(self):
         """Apply rules to all transactions after validation system is set up.
         
@@ -186,7 +233,8 @@ class TransactionTriageView:
             app=self._app,
             account_completer=account_completer,
             rule_engine=self._rule_engine,
-            on_save_complete=self._handle_save_completion
+            on_save_complete=self._handle_save_completion,
+            importer_id=self._rule_repository.importer_id,
         )
         self._inspector_controller.set_all_transactions(self._display_transactions)
         
@@ -241,8 +289,12 @@ class TransactionTriageView:
                 margin=10,
             )
         )
-        
         return self._triage_container
+
+    def _on_back_pressed(self, widget) -> None:
+        """Return to the file picker. The table and inspector stay until then."""
+        if self._on_back:
+            self._on_back()
     
     def _create_success_view(self, success_data: SuccessData):
         """Create and return the success view widget.
@@ -304,8 +356,8 @@ class TransactionTriageView:
         """
         if window is None:
             raise ValueError("Window cannot be None")
-        
-        # Create the appropriate view based on current state
+
+        self._window = window
         current_view = self.create_view()
         
         if not current_view:
@@ -317,8 +369,16 @@ class TransactionTriageView:
         window.content = current_view
         self._main_container = current_view
         
-        # Update window title
-        window.title = f"{self._app.formal_name} - {self._rule_repository.importer_name} ({len(self._display_transactions)} transactions)"
+        source_name = ""
+        source_path = getattr(self, "_source_file_path", None)
+        if source_path:
+            source_name = Path(source_path).name
+        importer_name = self._rule_repository.importer_name
+        count = len(self._display_transactions)
+        if source_name:
+            window.title = f"{self._app.formal_name} - {importer_name} - {source_name} ({count} transactions)"
+        else:
+            window.title = f"{self._app.formal_name} - {importer_name} ({count} transactions)"
     
     @property
     def transaction_count(self) -> int:

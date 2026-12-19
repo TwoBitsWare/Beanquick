@@ -267,7 +267,6 @@ class EntryPreview:
         
         for transaction in self._current_display_transactions:
             validation_result = transaction.get_validation_result()
-            print('validation result', validation_result)
             if validation_result and not validation_result.is_valid:
                 has_errors = True
                 

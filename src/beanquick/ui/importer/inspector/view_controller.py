@@ -11,6 +11,12 @@ from beancount.parser import parser
 
 from beanquick.util import transform_file_paths_for_selection
 from beanquick.importers.beancount_entry_factory import known_source_ids, omit_known_source_ids
+from beanquick.importers.last_include import (
+    last_include_file,
+    load_include_memory,
+    remember_include_file,
+    save_include_memory,
+)
 from beanquick.importers.core.data import TransactionData
 from beanquick.ui.importer.transaction_review.models import TransactionDisplayData
 from beanquick.importers.rules import TransactionRule
@@ -37,7 +43,7 @@ class InspectorPanelViewController():
     - Set up FormValidator on TransactionDisplayData instances
     """
     
-    def __init__(self, app, account_completer, rule_engine, on_save_complete=None):
+    def __init__(self, app, account_completer, rule_engine, on_save_complete=None, importer_id: str = ""):
         """Initialize the controller with business dependencies.
         
         Args:
@@ -50,9 +56,11 @@ class InspectorPanelViewController():
         self._account_completer = account_completer
         self._rule_engine = rule_engine
         self._on_save_complete = on_save_complete
+        self._importer_id = importer_id or ""
         
         # Reactive architecture components
-        self._form_validator = FormValidator()
+        open_accounts = set(getattr(account_completer, "accounts", None) or [])
+        self._form_validator = FormValidator(open_accounts=open_accounts)
         
         # Application state
         self._current_transaction: Optional[TransactionData] = None
@@ -85,8 +93,10 @@ class InspectorPanelViewController():
         beancount_file_path = self._app.active_ledger.beancount_file_path if self._app.active_ledger else ""
         selection_items = transform_file_paths_for_selection(list(file_paths), beancount_file_path)
 
+        choices = [item.get("value", "") for item in selection_items]
         self._entry_saver = EntrySaver(
             selection_items,
+            default_file=last_include_file(self._load_include_memory(), self._importer_id, choices),
             on_save=self._handle_entry_save,
             on_error=self._show_save_error,
         )
@@ -160,6 +170,29 @@ class InspectorPanelViewController():
             # Clear the deletion flag
             self._rule_deletion_in_progress = False
 
+    def _include_memory_path(self):
+        paths = getattr(self._app, "paths", None)
+        config = getattr(paths, "config", None) if paths is not None else None
+        if config is None:
+            return None
+        return config / "last_include.json"
+
+    def _load_include_memory(self) -> dict:
+        path = self._include_memory_path()
+        if path is None:
+            return {}
+        return load_include_memory(path)
+
+    def _remember_include_file(self, file_path: str) -> None:
+        path = self._include_memory_path()
+        if path is None or not self._importer_id or not file_path:
+            return
+        try:
+            memory = remember_include_file(self._load_include_memory(), self._importer_id, file_path)
+            save_include_memory(path, memory)
+        except OSError as error:
+            logger.error(f"Could not remember include file: {error}")
+
     def _show_save_error(self, title: str, message: str) -> None:
         """Show a save failure on the main window."""
         try:
@@ -206,6 +239,7 @@ class InspectorPanelViewController():
                 self._app.active_ledger.file.insert_entries_to_file(fresh, file_path)
 
             logger.debug(f"Saved {len(fresh)} entries. Skipped {already_imported} already imported.")
+            self._remember_include_file(file_path)
 
             if self._on_save_complete:
                 try:
@@ -228,17 +262,17 @@ class InspectorPanelViewController():
         logger.debug(f"Tab selected: {tab_name}")
         
         if tab_name == "Preview":
-            # Update preview with all categorized transactions when Preview tab is selected
-            categorized_transactions = [
-                t for t in self._all_display_transactions 
-                if t.is_categorized
+            preview_rows = [
+                transaction
+                for transaction in self._all_display_transactions
+                if not (transaction.transaction_data.metadata or {}).get("row_error")
             ]
             
             # Use reactive observer pattern for all transactions preview
             if self._all_transactions_preview:
-                self._all_transactions_preview.update_preview(categorized_transactions)
+                self._all_transactions_preview.update_preview(preview_rows)
             
-            logger.debug(f"Updated preview with {len(categorized_transactions)} categorized transactions using reactive observers")
+            logger.debug(f"Updated preview with {len(preview_rows)} rows")
     
     def set_all_transactions(self, display_transactions: List[TransactionDisplayData]):
         """Set the complete list of transactions for preview generation.

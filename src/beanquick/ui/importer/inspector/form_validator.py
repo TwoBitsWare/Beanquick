@@ -256,6 +256,44 @@ class ValidationRule(ABC):
         return bool(set(self.depends_on_fields).intersection(changed_fields))
 
 
+class OpenAccountValidationRule(ValidationRule):
+    """Reject an account that the ledger has not opened."""
+
+    def __init__(self, open_accounts: Set[str]):
+        self._open_accounts = set(open_accounts)
+
+    @property
+    def rule_name(self) -> str:
+        return "Open Account Validation"
+
+    @property
+    def priority(self) -> int:
+        return 15
+
+    @property
+    def depends_on_fields(self) -> List[str]:
+        return ["source_account", "destination_account"]
+
+    def validate(self, data: Any) -> List[ValidationError]:
+        if not self._open_accounts:
+            return []
+        errors = []
+        for field_name in ("source_account", "destination_account"):
+            value = getattr(data, field_name, None)
+            if not value or not str(value).strip():
+                continue
+            account = str(value).strip()
+            if account not in self._open_accounts:
+                errors.append(ValidationError(
+                    field_name=field_name,
+                    error_type=ValidationErrorType.ACCOUNT_VALIDATION,
+                    message="Account is not open in the ledger",
+                    suggestion="Choose an account that is already open, or open this account first",
+                    error_code="ACCOUNT_NOT_OPEN",
+                ))
+        return errors
+
+
 class AccountValidationRule(ValidationRule):
     """Validation rule for Beancount account names."""
     
@@ -428,15 +466,17 @@ class BusinessLogicValidationRule(ValidationRule):
 class FormValidator:
     """Optimized form validator with priority-based rule execution and field filtering."""
     
-    def __init__(self):
+    def __init__(self, open_accounts: Optional[Set[str]] = None):
         """Initialize the form validator with default rules."""
         self._rules: List[ValidationRule] = []
+        self._open_accounts = set(open_accounts or [])
         self._setup_default_rules()
     
     def _setup_default_rules(self) -> None:
         """Set up the default validation rules."""
         self.add_rule(RequiredFieldsValidationRule())
         self.add_rule(AccountValidationRule())
+        self.add_rule(OpenAccountValidationRule(self._open_accounts))
         self.add_rule(BusinessLogicValidationRule())
     
     def add_rule(self, rule: ValidationRule) -> None:

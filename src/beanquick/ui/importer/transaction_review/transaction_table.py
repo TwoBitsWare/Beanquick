@@ -14,7 +14,7 @@ from toga.sources import ListSource
 from toga.style import Pack
 from toga.style.pack import RIGHT, CENTER  # type: ignore
 
-from .models import TransactionDisplayData, ObserverType
+from .models import TransactionDisplayData, ObserverType, display_amount
 
 logger = logging.getLogger(__name__)
 
@@ -76,8 +76,8 @@ class TransactionTable:
             self._table.column_options = {
                 "status": {
                     "alignment": CENTER,
-                    "min_width": 40,  # set width only will cause the table horizontal scrollbar to appear
-                    "max_width": 60,  # so we set min_width and max_width
+                    "min_width": 72,
+                    "max_width": 100,
                 },
                 "amount": {
                     "alignment": RIGHT
@@ -87,9 +87,7 @@ class TransactionTable:
             # Fallback if column_options is not available on this table implementation
             pass
         
-        # Populate with initial data and setup observers
         self.populate_data(self._transactions)
-        
         return self._table
     
     def populate_data(self, transactions: List[TransactionDisplayData]):
@@ -112,43 +110,10 @@ class TransactionTable:
         # Clear existing data
         self._data_store.clear()
         
-        # Convert transactions to table format
         for transaction_display in self._transactions:
-            transaction = transaction_display.transaction_data
-            
-            # Format the data for display
-            formatted_row = {
-                "status": transaction_display.status_icon,
-                "date": str(transaction.date),
-                "payee": transaction.payee,
-                "narration": transaction.narration or "",  # Handle None narration
-                "amount": self._format_amount(transaction.amount),
-                "_transaction_ref": transaction_display  # Hidden reference for selection
-            }
-            
-            self._data_store.append(formatted_row)
-        
-        # Setup observers for new transactions
+            self._data_store.append(self._row_for(transaction_display))
+
         self._setup_observers()
-    
-    def _format_amount(self, amount) -> str:
-        """Format amount for right-aligned display.
-        
-        Formats the amount with proper decimal places and right-alignment
-        padding for consistent display.
-        
-        Args:
-            amount: The amount to format (Decimal or numeric type)
-            
-        Returns:
-            str: Formatted amount string with right-alignment padding
-        """
-        # Convert to string with 2 decimal places
-        amount_str = f"{float(amount):.2f}"
-        
-        # Add right-alignment padding (spaces on the left)
-        # This helps with visual alignment in the table
-        return f"{amount_str:>12}"
     
     def _handle_selection_change(self, widget, **kwargs):
         """Handle table selection change events.
@@ -384,16 +349,13 @@ class TransactionTable:
             return
         
         try:
-            # Update the row data efficiently based on changed fields
-            # Since ListSource is reactive, modifying the data will automatically update the table
             row_data = self._data_store[row_index]
-            
-            if not changed_fields or 'status' in changed_fields:
-                row_data.status = transaction_display.status_icon
-            
-            # The ListSource will automatically notify the table of changes
-            # No need to manually refresh the table
-            
+            refreshed = self._row_for(transaction_display)
+            row_data.status = refreshed["status"]
+            row_data.date = refreshed["date"]
+            row_data.payee = refreshed["payee"]
+            row_data.narration = refreshed["narration"]
+            row_data.amount = refreshed["amount"]
         except Exception as e:
             logger.error(f"Error updating transaction row: {e}")
 
@@ -409,13 +371,29 @@ class TransactionTable:
         row_index = self._find_transaction_row_index(transaction_display)
         if row_index == -1:
             return
-        
+
         try:
-            # Update only the status column - ListSource will handle the UI update
-            self._data_store[row_index].status = transaction_display.status_icon
+            self._data_store[row_index].status = transaction_display.status_label
         except Exception as e:
             logger.error(f"Error updating transaction status: {e}")
-    
+
+    def _row_for(self, transaction_display: TransactionDisplayData) -> dict:
+        transaction = transaction_display.transaction_data
+        metadata = transaction.metadata or {}
+        if metadata.get("row_error"):
+            date_text = str(metadata.get("raw_date") or transaction.date)
+        else:
+            date_text = str(transaction.date)
+        amount_text = display_amount(transaction)
+        return {
+            "status": transaction_display.status_label,
+            "date": date_text,
+            "payee": transaction.payee,
+            "narration": transaction.narration or "",
+            "amount": amount_text,
+            "_transaction_ref": transaction_display,
+        }
+
     def _find_transaction_row_index(self, transaction_display: TransactionDisplayData) -> int:
         """Find the row index for a specific transaction.
         

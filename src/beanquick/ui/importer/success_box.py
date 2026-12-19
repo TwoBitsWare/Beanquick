@@ -201,11 +201,14 @@ class SuccessView:
         """Create an enhanced statistics summary section with card design."""        
         # Create statistics in a grid-like layout with actual values
         # Row 1: Transaction stats
-        transaction_count = self._success_data.get('transaction_count', 0)
         saved_count = self._success_data.get('saved_count', 0)
-        left_out = max(transaction_count - saved_count, 0)
+        already_imported = self._success_data.get('already_imported', 0)
+        rejected_count = self._success_data.get('rejected_count', 0)
+        unfinished_count = self._success_data.get('unfinished_count', 0)
         self._transaction_stat = self._create_stat_card("Saved", str(saved_count), 'NotoReceipt.svg')
-        self._categorized_stat = self._create_stat_card("Left out", str(left_out), 'NotoCardFileBox.svg')
+        self._already_imported_stat = self._create_stat_card("Already imported", str(already_imported), 'NotoCardFileBox.svg')
+        self._rejected_stat = self._create_stat_card("Rejected", str(rejected_count), 'NotoCardFileBox.svg')
+        self._unfinished_stat = self._create_stat_card("Unfinished", str(unfinished_count), 'NotoCardFileBox.svg')
 
         # Row 2: Rule stats
         # rules_created = self._success_data.get('rules_created', 0)
@@ -226,7 +229,13 @@ class SuccessView:
 
         # Arrange stats in a 2x2 grid
         stats_row1 = toga.Box(
-            children=[self._transaction_stat, self._categorized_stat],
+            children=[self._transaction_stat, self._already_imported_stat],
+            style=Pack(
+                direction=ROW,
+            )
+        )
+        stats_row2 = toga.Box(
+            children=[self._rejected_stat, self._unfinished_stat],
             style=Pack(
                 direction=ROW,
             )
@@ -241,7 +250,7 @@ class SuccessView:
         
         # Container for all statistics
         stats_container = toga.Box(
-            children=[stats_row1, self._source_file_info, self._saved_file_info],
+            children=[stats_row1, stats_row2, self._source_file_info, self._saved_file_info],
             style=Pack(
                 direction=COLUMN,
                 align_items=CENTER

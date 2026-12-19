@@ -245,7 +245,21 @@ class TransactionDisplayData:
             TransactionStatus.COMPLETED: "🟢"
         }
         return status_icons.get(self.status, "🟡")
-    
+
+    @property
+    def status_label(self) -> str:
+        """Word shown in the review table for the current status."""
+        metadata = self.transaction_data.metadata or {}
+        if metadata.get("row_error"):
+            return "Rejected"
+        if self.status == TransactionStatus.COMPLETED:
+            return "Ready"
+        return "Review"
+
+    def refresh_status(self) -> None:
+        """Set the status from the accounts already on the row."""
+        self._validate_and_notify({"source_account", "destination_account"})
+
     @property
     def is_categorized(self) -> bool:
         """Check if the transaction has been categorized.
@@ -256,6 +270,9 @@ class TransactionDisplayData:
         Returns:
             bool: True if the transaction has been categorized, False otherwise
         """
+        metadata = self.transaction_data.metadata or {}
+        if metadata.get("row_error"):
+            return False
         return self.source_account is not None and self.destination_account is not None
 
     def update_fields(self, **fields) -> None:
@@ -438,6 +455,13 @@ class TransactionDisplayData:
         if old_value != self.destination_account:
             changed_fields = {'destination_account'}
             self._notify_data_change_and_validate(changed_fields)
+            callback = getattr(self, "on_destination_mapped", None)
+            if callback and self.destination_account and not getattr(self, "_mapping_destination", False):
+                self._mapping_destination = True
+                try:
+                    callback(self)
+                finally:
+                    self._mapping_destination = False
     
     def update_applied_rules(self, rule_ids: List[str]) -> None:
         """Update the list of applied rule IDs and sync with underlying transaction metadata.
@@ -721,7 +745,24 @@ class TransactionDisplayData:
             self._validator = None
         if not hasattr(self, '_validation_result'):
             self._validation_result = None
-        
+
+
+def display_amount(transaction_data) -> str:
+    """Show income as positive and expense as negative. The stored amount is absolute."""
+    metadata = transaction_data.metadata or {}
+    if metadata.get("row_error"):
+        return str(metadata.get("raw_amount") or "")
+    number = f"{float(transaction_data.amount):.2f}"
+    direction = str(metadata.get("transaction_direction") or "")
+    if direction == "支出":
+        signed = f"-{number}"
+    elif direction in {"收入", "中性交易"}:
+        signed = f"+{number}"
+    else:
+        signed = number
+    return f"{signed:>12}"
+
+
 @dataclass
 class SuccessData:
     """Data structure for import completion statistics and metadata.
@@ -754,6 +795,8 @@ class SuccessData:
     transaction_ids_processed: List[str] = field(default_factory=list)
     saved_count: int = 0
     already_imported: int = 0
+    rejected_count: int = 0
+    unfinished_count: int = 0
     
     @property
     def categorization_rate(self) -> float:
@@ -834,6 +877,8 @@ class SuccessData:
             'transaction_ids_processed': self.transaction_ids_processed.copy(),
             'saved_count': self.saved_count,
             'already_imported': self.already_imported,
+            'rejected_count': self.rejected_count,
+            'unfinished_count': self.unfinished_count,
         }
     
     @classmethod
@@ -866,6 +911,15 @@ class SuccessData:
         transaction_count = len(transactions)
         categorized_count = sum(1 for t in transactions if t.is_categorized)
         completed_count = sum(1 for t in transactions if t.status == TransactionStatus.COMPLETED)
+        rejected_count = sum(
+            1
+            for transaction in transactions
+            if (transaction.transaction_data.metadata or {}).get("row_error")
+        )
+        unfinished_count = max(
+            transaction_count - saved_count - already_imported - rejected_count,
+            0,
+        )
         
         # Extract transaction IDs
         transaction_ids = [t.display_id for t in transactions]
@@ -886,6 +940,8 @@ class SuccessData:
             transaction_ids_processed=transaction_ids,
             saved_count=saved_count,
             already_imported=already_imported,
+            rejected_count=rejected_count,
+            unfinished_count=unfinished_count,
         )
     
     def __post_init__(self):
@@ -914,6 +970,12 @@ class SuccessData:
 
         if self.already_imported < 0 or self.already_imported > self.transaction_count:
             raise ValueError("already_imported must be between 0 and transaction_count")
+
+        if self.rejected_count < 0 or self.rejected_count > self.transaction_count:
+            raise ValueError("rejected_count must be between 0 and transaction_count")
+
+        if self.unfinished_count < 0 or self.unfinished_count > self.transaction_count:
+            raise ValueError("unfinished_count must be between 0 and transaction_count")
         
         if not self.source_file_name or not self.source_file_name.strip():
             raise ValueError("source_file_name cannot be empty")
